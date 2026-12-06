@@ -8,7 +8,7 @@ use crate::{
     git::Commit,
     store::Store,
     theme,
-    ui::{self, RowScroll, Voice},
+    ui::{self, MenuRow, RowMenu, RowScroll, Voice},
 };
 
 /// A commit's line: its summary over who made it and when, and its line.
@@ -28,15 +28,19 @@ pub(super) fn body(store: Store) -> View {
     let count = computed(move || store.commits.with(|commits| commits.len()));
     let rows = element_ref();
     let scroll = RowScroll::new(rows, LINE, move || count.get());
+    let menu = RowMenu::new();
     let list = scroll
-        .drive(virtual_list(move || count.get(), move |at| line(store, at)))
+        .drive(virtual_list(
+            move || count.get(),
+            move |at| line(store, menu, at),
+        ))
         .element_ref(&rows)
         .estimated_item_size(LINE)
         .keys(move || {
             store.commits.with(|commits| {
                 commits
                     .iter()
-                    .map(|commit| commit.id.clone())
+                    .map(|commit| ui::row_key(&commit.id))
                     .collect::<Vec<_>>()
             })
         })
@@ -47,6 +51,7 @@ pub(super) fn body(store: Store) -> View {
     let list = scroll
         .frame(view().flex_1().min_h(px(0.0)), list, "Scroll the history")
         .test_id("history-list");
+    let list = menu.around(list, scroll, move |row| commit_menu(store, row));
 
     view()
         .test_id("history")
@@ -58,8 +63,9 @@ pub(super) fn body(store: Store) -> View {
 
 /// A cell of the list: it shows whichever commit it is given. A line with
 /// its bottom edge, the opened one on the surface with its summary in the
-/// accent. A press opens it; the secondary button opens its menu.
-fn line(store: Store, at: Position) -> impl IntoElement {
+/// accent. A press opens it; the secondary button opens the list's menu
+/// about it ([`commit_menu`]).
+fn line(store: Store, menu: RowMenu, at: Position) -> impl IntoElement {
     let commit = computed(move || {
         store
             .commits
@@ -161,14 +167,27 @@ fn line(store: Store, at: Position) -> impl IntoElement {
         .child(first)
         .child(second);
 
-    ui::subject_menu(face)
-        .child(ui::menu_row("Open", move || {
-            ask(&|commit| store.open_commit(&commit.id))
-        }))
-        .child(ui::group_start(ui::menu_row("Copy commit ID", move || {
-            ask(&|commit| drop(set_clipboard(commit.id.clone())))
-        })))
-        .child(ui::menu_row("Copy summary", move || {
-            ask(&|commit| drop(set_clipboard(commit.summary.clone())))
-        }))
+    menu.row(face, at)
+}
+
+/// The rows of the menu about the commit at `row` of the list: that commit
+/// from then on, whatever the list goes on to hold there.
+fn commit_menu(store: Store, row: usize) -> Vec<MenuRow> {
+    let commit = store.commits.with_untracked(|commits| {
+        let commit = commits.get(row)?;
+        Some((commit.id.clone(), commit.summary.clone()))
+    });
+    let Some((id, summary)) = commit else {
+        return Vec::new();
+    };
+    let copied = id.clone();
+    vec![
+        ui::menu_row("Open", move || store.open_commit(&id)),
+        ui::group_start(ui::menu_row("Copy commit ID", move || {
+            drop(set_clipboard(copied.clone()));
+        })),
+        ui::menu_row("Copy summary", move || {
+            drop(set_clipboard(summary.clone()));
+        }),
+    ]
 }

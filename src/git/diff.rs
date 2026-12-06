@@ -8,11 +8,11 @@
 //! whole change against the last commit does not fit the index of a file
 //! that is partly staged.
 //!
-//! A line is kept twice: as it is drawn (tabs as spaces, no carriage
-//! return, bytes that are not UTF-8 replaced), and as Git wrote it, byte
-//! for byte, which is what a patch is built from.
+//! A line is kept as it is drawn (tabs as spaces, no carriage return, bytes
+//! that are not UTF-8 replaced), and, where that is not what Git wrote byte
+//! for byte, as Git wrote it too: that is what a patch is built from.
 
-use std::{collections::BTreeSet, fs, ops::Range};
+use std::{collections::BTreeSet, fs, ops::Range, sync::Arc};
 
 use super::{ChangeKind, CommitFile, Error, FileStatus, Repo, Result, run};
 
@@ -73,10 +73,21 @@ pub(crate) struct DiffLine {
     pub kind: LineKind,
     pub old: Option<u32>,
     pub new: Option<u32>,
-    /// The line as it is drawn.
-    pub text: String,
-    /// The line as Git wrote it, without its mark and its line feed.
-    raw: Box<[u8]>,
+    /// The line as it is drawn. Shared: a row that shows it holds it, and
+    /// does not copy it.
+    pub text: Arc<str>,
+    /// The line as Git wrote it, without its mark and its line feed, where
+    /// that is not `text`'s own bytes (a tab, a carriage return, bytes that
+    /// are not UTF-8): most lines are kept once.
+    written: Option<Box<[u8]>>,
+}
+
+impl DiffLine {
+    /// The line as Git wrote it, without its mark and its line feed: a
+    /// line of the file (not a hunk's header, nor a note).
+    fn raw(&self) -> &[u8] {
+        self.written.as_deref().unwrap_or(self.text.as_bytes())
+    }
 }
 
 /// A hunk of a diff: a run of its lines, under their header.
@@ -200,7 +211,16 @@ impl Diff {
             }
         }
         diff.close_hunks();
+        diff.fit();
         diff
+    }
+
+    /// Gives back the room its lists grew by and did not fill: a diff is
+    /// kept for as long as it shows.
+    fn fit(&mut self) {
+        self.lines.shrink_to_fit();
+        self.hunks.shrink_to_fit();
+        self.header.shrink_to_fit();
     }
 
     /// Says where each hunk ends, and whether all of it was read.
@@ -258,22 +278,30 @@ impl Diff {
             );
             diff.added += 1;
         }
+        diff.fit();
         diff
     }
 
     fn push(&mut self, kind: LineKind, old: Option<u32>, new: Option<u32>, raw: &[u8]) {
         let written = String::from_utf8_lossy(raw);
-        let text = match kind {
-            LineKind::Note => written.trim().to_owned(),
-            LineKind::Hunk => written.trim_end_matches('\r').to_owned(),
-            LineKind::Context | LineKind::Added | LineKind::Removed => shown(&written),
+        let text: Arc<str> = match kind {
+            LineKind::Note => written.trim().into(),
+            LineKind::Hunk => written.trim_end_matches('\r').into(),
+            LineKind::Context | LineKind::Added | LineKind::Removed => shown(&written).into(),
         };
+        // Only a line of the file goes into a patch, and only one that is
+        // drawn otherwise than written needs its bytes kept beside it.
+        let of_file = matches!(
+            kind,
+            LineKind::Context | LineKind::Added | LineKind::Removed
+        );
+        let written = (of_file && text.as_bytes() != raw).then(|| raw.into());
         self.lines.push(DiffLine {
             kind,
             old,
             new,
             text,
-            raw: raw.into(),
+            written,
         });
     }
 
@@ -425,7 +453,7 @@ impl Diff {
         let after = (index + 1..self.lines.len()).take_while(in_change);
         before.chain(after).find(|&at| {
             let found = &self.lines[at];
-            found.kind == other && found.raw == line.raw && unfed(at) != unfed(index)
+            found.kind == other && found.raw() == line.raw() && unfed(at) != unfed(index)
         })
     }
 
@@ -452,7 +480,7 @@ impl Diff {
                 .is_some_and(|next| next.kind == LineKind::Note);
             entries.push(Entry {
                 mark,
-                raw: &line.raw,
+                raw: line.raw(),
                 no_newline,
             });
         }
@@ -637,10 +665,10 @@ fn hunk_ranges(header: &[u8]) -> Option<(u32, u32, u32, u32)> {
 
 /// A line as it is drawn: without the carriage return of a CRLF file, its
 /// tabs as spaces up to the next tab stop.
-fn shown(line: &str) -> String {
+fn shown(line: &str) -> std::borrow::Cow<'_, str> {
     let line = line.strip_suffix('\r').unwrap_or(line);
     if !line.contains('\t') {
-        return line.to_owned();
+        return line.into();
     }
     let mut shown = String::with_capacity(line.len() + TAB_WIDTH);
     let mut column = 0;
@@ -654,7 +682,7 @@ fn shown(line: &str) -> String {
             column += 1;
         }
     }
-    shown
+    shown.into()
 }
 
 impl Repo {
@@ -782,7 +810,7 @@ index 1111111..2222222 100644
         let lines: Vec<(LineKind, Option<u32>, Option<u32>, &str)> = diff
             .lines
             .iter()
-            .map(|line| (line.kind, line.old, line.new, line.text.as_str()))
+            .map(|line| (line.kind, line.old, line.new, &*line.text))
             .collect();
         use LineKind::*;
         assert_eq!(
@@ -803,8 +831,8 @@ index 1111111..2222222 100644
         );
         // What is drawn is not what a patch is built from: the tab and the
         // carriage return are still in the bytes.
-        assert_eq!(&*diff.lines[4].raw, b"\tindented();");
-        assert_eq!(&*diff.lines[8].raw, b"context\r");
+        assert_eq!(diff.lines[4].raw(), b"\tindented();");
+        assert_eq!(diff.lines[8].raw(), b"context\r");
         let hunks: Vec<(usize, usize, bool)> = diff
             .hunks
             .iter()
@@ -899,12 +927,9 @@ index 1111111..2222222 100644
     fn a_new_file_is_all_added_and_a_binary_one_is_not_read() {
         let diff = Diff::of_new_file(b"one\r\ntwo\n", false);
         assert_eq!(diff.added, 2);
-        assert_eq!(diff.lines[0].text, "@@ -0,0 +1,2 @@");
-        assert_eq!(
-            (diff.lines[2].new, diff.lines[2].text.as_str()),
-            (Some(2), "two")
-        );
-        assert_eq!(diff.lines[1].text, "one");
+        assert_eq!(&*diff.lines[0].text, "@@ -0,0 +1,2 @@");
+        assert_eq!((diff.lines[2].new, &*diff.lines[2].text), (Some(2), "two"));
+        assert_eq!(&*diff.lines[1].text, "one");
         assert!(!diff.splits());
         assert!(Diff::of_new_file(b"\x89PNG\0\0", false).binary);
         assert!(Diff::of_new_file(b"", false).is_empty());

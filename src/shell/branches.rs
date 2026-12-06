@@ -383,25 +383,33 @@ fn line(
         .children(rename_cell)
         .children(delete_cell);
 
-    let menu = ui::subject_menu(face).child(ui::menu_row("Switch", switch));
-    let menu = if current {
-        menu
-    } else {
-        menu.child(ui::group_start(ui::menu_row(merge_says, merge)))
-    };
-    let copy = ui::menu_row("Copy name", move || {
-        drop(set_clipboard(copied.clone()));
-    });
-    let menu = match (local, current) {
-        (true, false) => menu.child(ui::menu_row("Rename…", rename)).child(copy),
-        (true, true) => menu
-            .child(ui::group_start(ui::menu_row("Rename…", rename)))
-            .child(copy),
-        (false, _) => menu.child(copy),
-    };
-    if local && !current {
-        menu.child(ui::group_start(ui::menu_row("Delete…", delete)).text_color(theme::DANGER))
-    } else {
-        menu
-    }
+    // The menu's rows are made when it opens: a repository has as many of
+    // these lines as it has branches, and each would hold its rows closed.
+    ui::subject_menu(face).child(dynamic(move || {
+        let mut rows = vec![ui::menu_row("Switch", switch.clone())];
+        if !current {
+            rows.push(ui::group_start(ui::menu_row(
+                merge_says.clone(),
+                merge.clone(),
+            )));
+        }
+        let copy = ui::menu_row("Copy name", {
+            let copied = copied.clone();
+            move || drop(set_clipboard(copied.clone()))
+        });
+        match (local, current) {
+            (true, false) => rows.extend([ui::menu_row("Rename…", rename.clone()), copy]),
+            (true, true) => rows.extend([
+                ui::group_start(ui::menu_row("Rename…", rename.clone())),
+                copy,
+            ]),
+            (false, _) => rows.push(copy),
+        }
+        if local && !current {
+            rows.push(
+                ui::group_start(ui::menu_row("Delete…", delete.clone())).text_color(theme::DANGER),
+            );
+        }
+        rows
+    }))
 }

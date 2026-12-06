@@ -199,7 +199,7 @@ fn every_change_stages_and_unstages_a_hunk_at_a_time() {
 /// The lines of `diff` of `kind` whose text is `text`.
 fn lines_saying(diff: &Diff, kind: LineKind, text: &str) -> BTreeSet<usize> {
     (0..diff.lines.len())
-        .filter(|&index| diff.lines[index].kind == kind && diff.lines[index].text == text)
+        .filter(|&index| diff.lines[index].kind == kind && *diff.lines[index].text == *text)
         .collect()
 }
 

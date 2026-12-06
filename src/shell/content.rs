@@ -14,7 +14,7 @@ use crate::{
     git::{CommitDetail, CommitFile, Side},
     store::{DiffState, Store, Tab},
     theme,
-    ui::{self, RowScroll, Tone, Voice},
+    ui::{self, RowMenu, RowScroll, Tone, Voice},
 };
 
 /// A commit's header: 132 and its line, padded 16 across and 14 down.
@@ -433,7 +433,7 @@ fn commit_header(detail: &Rc<CommitDetail>, narrow: bool, stash: bool) -> View {
 /// The files of the opened commit: a column of lines with its right edge
 /// beside the diff, or `narrow`, a few lines with their bottom edge above
 /// it. The one whose diff shows is on the surface in the accent.
-fn commit_files(store: Store, shown: Shown, narrow: bool) -> View {
+fn commit_files(store: Store, shown: Shown, narrow: bool) -> impl IntoElement {
     let files = computed(move || {
         shown
             .detail
@@ -443,27 +443,42 @@ fn commit_files(store: Store, shown: Shown, narrow: bool) -> View {
     let count = move || files.with(|files| files.len());
     let rows = element_ref();
     let scroll = RowScroll::new(rows, LINE, count);
+    let menu = RowMenu::new();
     let list = scroll
         .drive(virtual_list(count, move |at| {
-            commit_file(store, shown, files, at)
+            commit_file(store, shown, menu, files, at)
         }))
         .element_ref(&rows)
         .estimated_item_size(LINE);
-    let files = scroll
+    let frame = scroll
         .frame(view().flex_none(), list, "Scroll the commit's files")
         .test_id("commit-files")
         .border_color(theme::BORDER);
-    if narrow {
-        files.w_full().h(FILES_HEIGHT_NARROW).border_b_1()
+    let frame = if narrow {
+        frame.w_full().h(FILES_HEIGHT_NARROW).border_b_1()
     } else {
-        files.w(FILES_WIDTH).h_full().border_r_1()
-    }
+        frame.w(FILES_WIDTH).h_full().border_r_1()
+    };
+    menu.around(frame, scroll, move |row| {
+        let path = files.with_untracked(|files| files.get(row).map(|file| file.path.clone()));
+        let Some(path) = path else {
+            return Vec::new();
+        };
+        let copied = path.clone();
+        vec![
+            ui::menu_row("Open", move || (shown.select)(store, &path)),
+            ui::group_start(ui::menu_row("Copy path", move || {
+                drop(set_clipboard(copied.clone()));
+            })),
+        ]
+    })
 }
 
 /// A cell of the commit's files: it shows whichever file it is given.
 fn commit_file(
     store: Store,
     shown: Shown,
+    menu: RowMenu,
     files: Memo<Vec<CommitFile>>,
     at: Position,
 ) -> impl IntoElement {
@@ -509,11 +524,5 @@ fn commit_file(
         .child(parts::path_cell(path, selected))
         .child(parts::kind_cell(kind));
 
-    ui::subject_menu(face)
-        .child(ui::menu_row("Open", move || {
-            ask(&|file| (shown.select)(store, &file.path))
-        }))
-        .child(ui::group_start(ui::menu_row("Copy path", move || {
-            ask(&|file| drop(set_clipboard(file.path.clone())))
-        })))
+    menu.row(face, at)
 }

@@ -145,6 +145,62 @@ fn discarding_asks_again_before_it_throws_a_change_away() {
 }
 
 #[test]
+fn a_lists_one_menu_is_about_the_row_it_is_asked_on() {
+    let (_dir, repo) = seeded();
+    for file in 1..=60 {
+        write(&repo, &format!("many/file-{file:03}.txt"), "new\n");
+    }
+    let mut app = start(Some(repo.root()));
+    app.wait_for("60 changed files").unwrap();
+
+    // The secondary button: the file under the pointer.
+    app.right_click("label:many/file-003.txt, new").unwrap();
+    app.wait_for("Copy path").unwrap();
+    app.press("Stage").unwrap();
+    app.wait_for("60 changed files, 1 staged").unwrap();
+    let staged = |path: &str| repo.status().unwrap().file(path).unwrap().staged;
+    assert_eq!(staged("many/file-003.txt"), Staged::All);
+    assert_eq!(staged("many/file-002.txt"), Staged::None);
+    app.wait_for_gone("Copy path", nsh_testing::WAIT).unwrap();
+
+    // Also once the rows are scrolled: it is the row that shows there.
+    wheel_rows(&mut app, "id:changes-list", 40.0, 29.0);
+    app.wait_for("label:many/file-045.txt, new").unwrap();
+    app.right_click("label:many/file-045.txt, new").unwrap();
+    app.wait_for("Copy path").unwrap();
+    press_when_ready(&mut app, "Stage");
+    app.wait_for("60 changed files, 2 staged").unwrap();
+    assert_eq!(staged("many/file-045.txt"), Staged::All);
+    app.wait_for_gone("Copy path", nsh_testing::WAIT).unwrap();
+
+    // A held finger: the row it is held on.
+    app.long_press("label:many/file-050.txt, new").unwrap();
+    app.wait_for("Discard changes…").unwrap();
+    app.press("Discard changes…").unwrap();
+    app.wait_for("Discard file-050.txt").unwrap();
+    app.press("id:discard-cancel").unwrap();
+
+    // The scroll bar is no row: there is no menu about it.
+    app.right_click("id:changes-list >> id:scrollbar").unwrap();
+    app.wait(std::time::Duration::from_millis(100)).unwrap();
+    assert!(!app.shows("Copy path"));
+}
+
+#[test]
+fn a_list_has_no_menu_where_it_has_no_row() {
+    let (_dir, repo) = seeded();
+    write(&repo, "notes.txt", "todo\n");
+    let mut app = start(Some(repo.root()));
+    app.wait_for("1 changed file").unwrap();
+    // The middle of the list, far below its one row.
+    app.right_click("id:changes-list").unwrap();
+    app.wait(std::time::Duration::from_millis(100)).unwrap();
+    assert!(!app.shows("Copy path"));
+    app.right_click("label:notes.txt, new").unwrap();
+    app.wait_for("Copy path").unwrap();
+}
+
+#[test]
 fn the_history_lists_the_commits_and_opens_the_newest() {
     let (_dir, repo) = seeded();
     write(&repo, "src/main.rs", "fn main() {}\n");
@@ -436,6 +492,99 @@ fn changed_lines(repo: &Repo, path: &str, side: Side) -> Vec<String> {
         _ => None,
     });
     lines.collect()
+}
+
+#[test]
+fn a_menu_asked_for_from_the_keyboard_is_about_the_focused_row() {
+    let (_dir, repo) = seeded();
+    for file in 1..=3 {
+        write(&repo, &format!("file-{file}.txt"), "new\n");
+    }
+    // Linux: where Shift+F10 asks for the menu of what has the focus.
+    let settings = serde_json::json!({ "open": repo.root().display().to_string() });
+    let saved = [(SETTINGS_KEY.to_owned(), settings.to_string())];
+    let mut config = desktop(MemoryStorage::new(saved));
+    config.environment.os = nsh_core::platform::Os::Linux;
+    let mut app = Headless::start(config).unwrap();
+    app.wait_for("3 changed files").unwrap();
+
+    // Tab until a row of the list has the focus: the first one that
+    // answers the key with the list's menu. Return on the menu's first
+    // row, which has the focus, opens the file the menu is about.
+    let asks = |app: &mut Headless| {
+        app.press_key("shift+f10").unwrap();
+        app.wait(std::time::Duration::from_millis(30)).unwrap();
+        app.shows("Copy path")
+    };
+    let mut reached = false;
+    for _ in 0..60 {
+        app.press_key("tab").unwrap();
+        if asks(&mut app) {
+            reached = true;
+            break;
+        }
+    }
+    assert!(reached, "Tab reaches the list's first row");
+    app.press_key("enter").unwrap();
+    app.wait_for_gone("Copy path", nsh_testing::WAIT).unwrap();
+    assert_eq!(app.screen().count("text:/^file-1\\.txt$/").unwrap(), 2);
+
+    // The focus is back on that row: Tab goes on to its mark, then to the
+    // second row, whose menu is about the second file.
+    app.press_key("tab").unwrap();
+    app.press_key("tab").unwrap();
+    assert!(asks(&mut app), "the second row has the focus");
+    app.press_key("enter").unwrap();
+    app.wait_for_gone("Copy path", nsh_testing::WAIT).unwrap();
+    app.wait_until("the second file shows", nsh_testing::WAIT, |screen| {
+        screen.count("text:/^file-2\\.txt$/") == Ok(2)
+    })
+    .unwrap();
+}
+
+#[test]
+fn the_menus_of_a_diff_and_of_the_history_are_about_the_row_asked_on() {
+    let (_dir, repo) = seeded();
+    write(&repo, "notes.txt", "todo\n");
+    repo.stage_all().unwrap();
+    repo.commit("Add the notes", "", None).unwrap();
+    write(
+        &repo,
+        "src/main.rs",
+        "fn main() {\n    println!(\"one\");\n    more();\n    and_more();\n}\n",
+    );
+    let mut app = start(Some(repo.root()));
+    app.wait_for("text:/more\\(\\);$/").unwrap();
+
+    // A line of the diff: the second of the two added ones is staged alone.
+    app.right_click("label:Pick added line 4 to stage").unwrap();
+    app.wait_for("Copy line").unwrap();
+    app.press("Stage line").unwrap();
+    app.wait_until("the line is staged", nsh_testing::WAIT, |_| {
+        changed_lines(&repo, "src/main.rs", Side::Staged) == ["+    and_more();"]
+    })
+    .unwrap();
+    // A line that is no change has only what it can do.
+    app.right_click("text:/^fn main\\(\\) \\{$/").unwrap();
+    app.wait_for("Copy line").unwrap();
+    assert!(app.shows("Stage hunk"));
+    assert!(!app.shows("Stage line"));
+    app.press_key("escape").unwrap();
+    app.wait_for_gone("Copy line", nsh_testing::WAIT).unwrap();
+
+    // A commit of the history: the older one opens from its menu.
+    app.press("id:tab-history").unwrap();
+    app.wait_for("label:Commit Initial commit").unwrap();
+    app.right_click("label:Commit Initial commit").unwrap();
+    app.wait_for("Copy commit ID").unwrap();
+    app.press("Open").unwrap();
+    app.wait_for("# Demo").unwrap();
+    // And a file of the commit, from the menu of its files.
+    app.right_click("id:commit-files >> label:src/main.rs")
+        .unwrap();
+    app.wait_for("Copy path").unwrap();
+    app.press("Open").unwrap();
+    app.wait_for("text:/println!\\(\"one\"\\);$/").unwrap();
 }
 
 #[test]

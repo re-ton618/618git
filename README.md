@@ -103,6 +103,10 @@ that matter most when changing this app:
   (`ui::RowScroll`): the wheel, the scroll keys while the pointer is over
   it, and its own bar. It never scrolls natively, so its rows are never
   blank.
+- A list keeps three viewports of its rows made, so what a row holds is
+  what the app weighs: a row is as few views as draw it, and the menu
+  about a row is the list's one menu (`ui::RowMenu`), whose rows are made
+  when it opens.
 - A scroll bar is a block too: 6 points along the edge of what it scrolls,
   on the surface with its line, the thumb a square block as wide as it. It
   shows while its view scrolls or the pointer is on it, and fades half a

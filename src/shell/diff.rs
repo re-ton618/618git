@@ -21,7 +21,7 @@ use crate::{
     git::{Diff, DiffLine, LineKind, Side},
     store::{DiffState, Store},
     theme,
-    ui::{self, RowScroll, Voice},
+    ui::{self, MenuRow, RowMenu, RowScroll, Voice},
 };
 
 /// A row of the diff: a line of code, or a hunk's header. All are one
@@ -129,11 +129,14 @@ struct Sheet {
     /// that does it, and whether that stages them or unstages them.
     staging: Option<Store>,
     side: Memo<Option<Side>>,
+    /// The menu about a line, where the diff has one: the rows tell it
+    /// which of them it is asked about.
+    menu: Option<RowMenu>,
 }
 
 /// The diff's rows: a list the app scrolls up and down, inside a scroll
 /// view the platform scrolls sideways when a line is longer than the pane.
-fn list(diff: Memo<Option<Rc<Diff>>>, staging: Option<Store>) -> View {
+fn list(diff: Memo<Option<Rc<Diff>>>, staging: Option<Store>) -> AnyElement {
     let count = move || diff.with(|diff| diff.as_ref().map_or(0, |diff| diff.lines.len()));
     // Both number columns are as wide as the longest number written out.
     let number_width = computed(move || {
@@ -178,6 +181,7 @@ fn list(diff: Memo<Option<Rc<Diff>>>, staging: Option<Store>) -> View {
         number_width,
         staging,
         side,
+        menu: staging.map(|_| RowMenu::new()),
     };
 
     let rows = element_ref();
@@ -194,7 +198,7 @@ fn list(diff: Memo<Option<Rc<Diff>>>, staging: Option<Store>) -> View {
         .h(move || px(viewport.get().height.0))
         .flex_col()
         .child(list);
-    scroll
+    let area = scroll
         .watch(view().flex_1().min_h(px(0.0)).min_w(px(0.0)))
         .relative()
         .test_id("diff-lines")
@@ -208,7 +212,13 @@ fn list(diff: Memo<Option<Rc<Diff>>>, staging: Option<Store>) -> View {
                 .child(body),
         )
         // Beside the rows, at the pane's edge whatever the sideways scroll.
-        .child(scroll.scrollbar("Scroll the diff"))
+        .child(scroll.scrollbar("Scroll the diff"));
+    match (staging, sheet.menu) {
+        (Some(store), Some(menu)) => menu
+            .around(area, scroll, move |row| line_menu(sheet, store, row))
+            .into_element(),
+        _ => area.into_element(),
+    }
 }
 
 /// What a press of the numbers does to a line: `Stage`, or `Unstage` for
@@ -220,59 +230,55 @@ fn verb(side: Option<Side>) -> &'static str {
     }
 }
 
-/// A cell of the list: it shows whichever line it is given, of whatever
-/// kind, so every part of it follows the line. In a diff whose lines can be
-/// staged apart, the secondary button opens the line's menu.
-fn row(sheet: Sheet, at: Position) -> AnyElement {
-    let Some(store) = sheet.staging else {
-        return face(sheet, at).into_element();
-    };
-    let staged_apart = move || sheet.side.get().is_some();
-    let is_change = move || {
-        staged_apart()
-            && sheet
-                .diff
-                .with(|diff| diff.as_ref().is_some_and(|diff| diff.is_change(at.index())))
-    };
-    let copied = move || {
-        sheet.diff.with_untracked(|diff| {
-            let line = diff.as_ref()?.lines.get(at.index())?;
-            Some(line.text.clone())
-        })
-    };
-    ui::subject_menu(face(sheet, at))
-        .child(when(is_change, move || {
-            [
-                ui::menu_row("Pick", move || store.pick_line(at.index(), false)),
-                ui::group_start(ui::menu_row(
-                    move || format!("{} line", verb(sheet.side.get())),
-                    move || store.apply_line(at.index()),
-                )),
-            ]
-        }))
-        .child(when(staged_apart, move || {
-            ui::menu_row(
-                move || format!("{} hunk", verb(sheet.side.get())),
-                move || store.apply_hunk(at.index()),
-            )
-        }))
-        .child(dynamic(move || {
-            let row = ui::menu_row("Copy line", move || {
-                if let Some(line) = copied() {
-                    drop(set_clipboard(line));
-                }
-            });
-            if staged_apart() {
-                ui::group_start(row)
-            } else {
-                row
-            }
-        }))
-        .into_element()
+/// The rows of the menu about the line at `row` of a diff whose hunks and
+/// lines can be staged apart: the line picked or staged (a changed one),
+/// its hunk staged, and the line copied.
+fn line_menu(sheet: Sheet, store: Store, row: usize) -> Vec<MenuRow> {
+    let side = sheet.side.get();
+    let staged_apart = side.is_some();
+    let is_change = staged_apart
+        && sheet
+            .diff
+            .with(|diff| diff.as_ref().is_some_and(|diff| diff.is_change(row)));
+    let mut rows = Vec::new();
+    if is_change {
+        rows.push(ui::menu_row("Pick", move || store.pick_line(row, false)));
+        rows.push(ui::group_start(ui::menu_row(
+            format!("{} line", verb(side)),
+            move || store.apply_line(row),
+        )));
+    }
+    if staged_apart {
+        rows.push(ui::menu_row(format!("{} hunk", verb(side)), move || {
+            store.apply_hunk(row);
+        }));
+    }
+    let copy = ui::menu_row("Copy line", move || {
+        let line = sheet.diff.with_untracked(|diff| {
+            let line = diff.as_ref()?.lines.get(row)?;
+            Some(line.text.to_string())
+        });
+        if let Some(line) = line {
+            drop(set_clipboard(line));
+        }
+    });
+    rows.push(if staged_apart {
+        ui::group_start(copy)
+    } else {
+        copy
+    });
+    rows
 }
 
-/// The row itself: the numbers and the mark, then the code.
-fn face(sheet: Sheet, at: Position) -> View {
+/// A cell of the list: it shows whichever line it is given, of whatever
+/// kind, so every part of it follows the line: the numbers and the mark,
+/// then the code. In a diff whose lines can be staged apart, the secondary
+/// button opens the diff's menu about the line ([`line_menu`]).
+///
+/// A diff keeps three viewports of these made, so a row is as few views as
+/// draw it: each number, the mark and a hunk's `Stage` are a text that is
+/// its own cell, not a cell around a text.
+fn row(sheet: Sheet, at: Position) -> View {
     let shown = computed(move || {
         sheet.diff.with(|diff| {
             diff.as_ref()
@@ -292,86 +298,69 @@ fn face(sheet: Sheet, at: Position) -> View {
             .staging
             .is_some_and(|store| store.picked.with(|picked| picked.contains(&at.index())))
     };
+    // A number's column: the number at its far edge, and the column's line.
+    // A hunk's header that stages the hunk has that cell in their place.
     let number = move |of: fn(&DiffLine) -> Option<u32>| {
-        let written = move || {
+        text(move || {
             shown.with(|line| {
                 line.as_ref()
                     .and_then(of)
                     .map(|number| number.to_string())
                     .unwrap_or_default()
             })
-        };
-        view()
-            .w(move || px(sheet.number_width.get()))
-            .h_full()
-            .flex_none()
-            .flex_row()
-            .justify_end()
-            .px(px(NUMBER_PADDING))
-            .border_r_1()
-            .border_color(theme::BORDER)
-            .child(
-                text(written)
-                    .tabular_nums()
-                    .number_of_lines(1)
-                    .text_size(px(NUMBER_TEXT_SIZE))
-                    .line_height(LineHeight::Points(ROW))
-                    .text_color(move || {
-                        if picked() {
-                            theme::ACCENT.get()
-                        } else {
-                            theme::TEXT_FAINT.get()
-                        }
-                    }),
-            )
-    };
-    let mark = view()
-        .w(px(MARK_WIDTH))
+        })
+        .w(move || px(sheet.number_width.get()))
         .h_full()
         .flex_none()
-        .flex_row()
-        .justify_center()
-        .child(
-            text(move || {
-                match kind() {
-                    Some(LineKind::Added) => "+",
-                    Some(LineKind::Removed) => "−",
-                    _ => "",
-                }
-                .to_owned()
-            })
-            .text_size(px(CODE_TEXT_SIZE))
-            .line_height(LineHeight::Points(ROW))
-            .text_color(move || match kind() {
-                Some(LineKind::Removed) => theme::REMOVED.get(),
-                _ => theme::ADDED.get(),
-            }),
-        );
+        .px(px(NUMBER_PADDING))
+        .border_r_1()
+        .border_color(theme::BORDER)
+        .text_right()
+        .tabular_nums()
+        .number_of_lines(1)
+        .text_size(px(NUMBER_TEXT_SIZE))
+        .line_height(LineHeight::Points(ROW))
+        .text_color(move || {
+            if picked() {
+                theme::ACCENT.get()
+            } else {
+                theme::TEXT_FAINT.get()
+            }
+        })
+        .style_when(stages_hunk, |style| style.hidden())
+    };
+    let mark = text(move || {
+        match kind() {
+            Some(LineKind::Added) => "+",
+            Some(LineKind::Removed) => "−",
+            _ => "",
+        }
+        .to_owned()
+    })
+    .w(px(MARK_WIDTH))
+    .h_full()
+    .flex_none()
+    .text_center()
+    .text_size(px(CODE_TEXT_SIZE))
+    .line_height(LineHeight::Points(ROW))
+    .text_color(move || match kind() {
+        Some(LineKind::Removed) => theme::REMOVED.get(),
+        _ => theme::ADDED.get(),
+    })
+    .style_when(stages_hunk, |style| style.hidden());
     // In a hunk's header the numbers' place is the cell that stages it.
-    let hunk_action = view()
+    let hunk_action = text(move || verb(sheet.side.get()).to_owned())
         .w(move || px(2.0 * sheet.number_width.get() + MARK_WIDTH))
         .h_full()
         .flex_none()
-        .flex()
-        .items_center()
-        .justify_center()
         .border_r_1()
         .border_color(theme::BORDER)
-        .style_when(move || !stages_hunk(), |style| style.hidden())
-        .child(
-            text(move || verb(sheet.side.get()).to_owned())
-                .number_of_lines(1)
-                .text_size(px(HUNK_TEXT_SIZE))
-                .text_color(theme::TEXT),
-        );
-    let numbers = view()
-        .h_full()
-        .flex_none()
-        .flex_row()
-        .style_when(stages_hunk, |style| style.hidden())
-        .child(number(|line| line.old))
-        .child(number(|line| line.new))
-        .child(mark);
+        .text_center()
+        .number_of_lines(1)
+        .text_size(px(HUNK_TEXT_SIZE))
+        .line_height(LineHeight::Points(ROW))
+        .text_color(theme::TEXT)
+        .style_when(move || !stages_hunk(), |style| style.hidden());
     // The numbers and the mark stay at the pane's left edge while the code
     // scrolls sideways under them, so their fill is opaque: the row's tint
     // laid over the background. Where they do something they are a cell
@@ -446,18 +435,28 @@ fn face(sheet: Sheet, at: Position) -> View {
             }
         })
         .child(hunk_action)
-        .child(numbers);
+        .child(number(|line| line.old))
+        .child(number(|line| line.new))
+        .child(mark);
+    let gutter = match sheet.menu {
+        Some(menu) => menu.focus(gutter, at),
+        None => gutter,
+    };
+    // The line's own text, not a copy of it: a row is given another line
+    // at every step of a scroll.
     let code = text(move || {
         shown.with(|line| {
             let Some(line) = line.as_ref() else {
-                return String::new();
+                return SharedString::default();
             };
-            if line.text.chars().nth(MOST_COLUMNS).is_none() {
-                line.text.clone()
+            let fits =
+                line.text.len() <= MOST_COLUMNS || line.text.chars().nth(MOST_COLUMNS).is_none();
+            if fits {
+                SharedString::from(line.text.clone())
             } else {
                 let mut cut: String = line.text.chars().take(MOST_COLUMNS).collect();
                 cut.push('…');
-                cut
+                SharedString::from(cut)
             }
         })
     })
@@ -478,7 +477,7 @@ fn face(sheet: Sheet, at: Position) -> View {
         _ => theme::TEXT.get(),
     });
 
-    view()
+    let row = view()
         .h(ROW)
         .w_full()
         .flex_row()
@@ -500,7 +499,11 @@ fn face(sheet: Sheet, at: Position) -> View {
             |style| style.border_t_1(),
         )
         .child(gutter)
-        .child(code)
+        .child(code);
+    match sheet.menu {
+        Some(menu) => menu.touch(row, at),
+        None => row,
+    }
 }
 
 #[cfg(test)]

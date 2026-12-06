@@ -213,6 +213,13 @@ impl PartialEq for Stop {
     }
 }
 
+/// What a `git` run beside others read, once it is done.
+fn read<T>(reading: std::thread::ScopedJoinHandle<'_, git::Result<T>>) -> git::Result<T> {
+    reading
+        .join()
+        .unwrap_or_else(|_| Err(git::Error::new("Git's job stopped.")))
+}
+
 /// Which of a file's two changes shows: the one it has, or `chosen` where
 /// some of it is staged and some is not.
 fn side_of(staged: Staged, chosen: Side) -> Side {
@@ -778,14 +785,26 @@ impl Store {
     fn refresh_then(self, after: impl FnOnce() + 'static) {
         self.work(
             |repo| {
-                Ok((
-                    repo.status()?,
-                    repo.branches()?,
-                    repo.remotes()?,
-                    repo.last_commit()?,
-                    repo.merging()?,
-                    repo.stashes()?,
-                ))
+                // Each is a `git` of its own that only reads, and none
+                // waits for another's answer: side by side, reading the
+                // repository again takes as long as the slowest of them,
+                // not as all of them one after another.
+                std::thread::scope(|scope| {
+                    let branches = scope.spawn(|| repo.branches());
+                    let remotes = scope.spawn(|| repo.remotes());
+                    let last = scope.spawn(|| repo.last_commit());
+                    let merging = scope.spawn(|| repo.merging());
+                    let stashes = scope.spawn(|| repo.stashes());
+                    let status = repo.status();
+                    Ok((
+                        status?,
+                        read(branches)?,
+                        read(remotes)?,
+                        read(last)?,
+                        read(merging)?,
+                        read(stashes)?,
+                    ))
+                })
             },
             move |result| match result {
                 Ok((status, branches, remotes, last, merging, stashes)) => {
@@ -1362,10 +1381,11 @@ impl Store {
                 self.history_end.set(page.len() < git::PAGE);
                 // The list may have been read again meanwhile: the page
                 // only goes after the commits it was asked to follow.
+                // Added to the list itself: the commits it holds are not
+                // copied to make room for a page more.
                 if self.commits.with_untracked(|commits| commits.len()) == known {
-                    let mut commits = (*self.commits.get_untracked()).clone();
-                    commits.extend(page);
-                    self.commits.set(Rc::new(commits));
+                    self.commits
+                        .update(|commits| Rc::make_mut(commits).extend(page));
                 }
             },
         );

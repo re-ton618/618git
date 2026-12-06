@@ -1,6 +1,8 @@
 //! The Changes tab: the files that differ from the last commit, each with
 //! the mark that stages it, over the form that commits what is staged.
 
+use std::rc::Rc;
+
 use nsh_core::prelude::*;
 
 use super::parts;
@@ -9,7 +11,7 @@ use crate::{
     git::{ChangeKind, FileStatus, Staged},
     store::Store,
     theme,
-    ui::{self, Mark, RowScroll, Tone, Voice},
+    ui::{self, Mark, MenuRow, RowMenu, RowScroll, Tone, Voice},
 };
 
 /// A changed file's line, and the title over the list: 28 and their line.
@@ -27,8 +29,12 @@ pub(super) fn body(store: Store) -> View {
     let count = computed(move || store.status.with(|status| status.files.len()));
     let rows = element_ref();
     let scroll = RowScroll::new(rows, LINE, move || count.get());
+    let menu = RowMenu::new();
     let list = scroll
-        .drive(virtual_list(move || count.get(), move |at| line(store, at)))
+        .drive(virtual_list(
+            move || count.get(),
+            move |at| line(store, menu, at),
+        ))
         .element_ref(&rows)
         .estimated_item_size(LINE)
         .keys(move || {
@@ -36,7 +42,7 @@ pub(super) fn body(store: Store) -> View {
                 status
                     .files
                     .iter()
-                    .map(|file| file.path.clone())
+                    .map(|file| ui::row_key(&file.path))
                     .collect::<Vec<_>>()
             })
         })
@@ -44,6 +50,7 @@ pub(super) fn body(store: Store) -> View {
     let list = scroll
         .frame(view().flex_1().min_h(px(0.0)), list, "Scroll the changes")
         .test_id("changes-list");
+    let list = menu.around(list, scroll, move |row| file_menu(store, row));
 
     view()
         .test_id("changes")
@@ -133,8 +140,8 @@ fn mark_cell(mark: impl Fn() -> Mark + Copy + 'static) -> View {
 /// A cell of the list: it shows whichever changed file it is given. A line
 /// with its bottom edge: the file's name and folder, the tag of how it
 /// changed, and the mark that stages it. A press shows its diff; the
-/// secondary button opens its menu.
-fn line(store: Store, at: Position) -> impl IntoElement {
+/// secondary button opens the list's menu about it ([`file_menu`]).
+fn line(store: Store, menu: RowMenu, at: Position) -> impl IntoElement {
     let file = computed(move || {
         store
             .status
@@ -196,43 +203,72 @@ fn line(store: Store, at: Position) -> impl IntoElement {
                 .on_press(move || ask(&|file| store.toggle_staged(&file.path))),
         );
 
-    ui::subject_menu(face)
-        .child(ui::menu_row("Open", move || {
-            ask(&|file| store.select(&file.path))
-        }))
-        .child(ui::group_start(ui::menu_row(
+    menu.row(face, at)
+}
+
+/// The rows of the menu about the changed file at `row` of the list. They
+/// are about that file from then on, wherever a later reading of the
+/// repository puts it in the list.
+fn file_menu(store: Store, row: usize) -> Vec<MenuRow> {
+    let path = store
+        .status
+        .with_untracked(|status| status.files.get(row).map(|file| file.path.clone()));
+    let Some(path) = path else {
+        return Vec::new();
+    };
+    let path = Rc::<str>::from(path);
+    let staged = {
+        let path = path.clone();
+        move || {
+            store.status.with(|status| {
+                status
+                    .file(&path)
+                    .is_some_and(|file| file.staged == Staged::All)
+            })
+        }
+    };
+    let about = move |does: fn(Store, &str)| {
+        let path = path.clone();
+        move || does(store, &path)
+    };
+    vec![
+        ui::menu_row("Open", about(|store, path| store.select(path))),
+        ui::group_start(ui::menu_row(
             move || {
-                if mark() == Mark::Checked {
+                if staged() {
                     "Unstage".to_owned()
                 } else {
                     "Stage".to_owned()
                 }
             },
-            move || ask(&|file| store.toggle_staged(&file.path)),
-        )))
-        .child(ui::menu_row("Copy path", move || {
-            ask(&|file| drop(set_clipboard(file.path.clone())))
-        }))
-        .child(ui::menu_row("Show in file manager", move || {
-            ask(&|file| {
+            about(|store, path| store.toggle_staged(path)),
+        )),
+        ui::menu_row(
+            "Copy path",
+            about(|_, path| drop(set_clipboard(path.to_owned()))),
+        ),
+        ui::menu_row(
+            "Show in file manager",
+            about(|store, path| {
                 if let Some(repo) = store.repo.get_untracked() {
-                    drop(reveal_path(repo.absolute(&file.path)));
+                    drop(reveal_path(repo.absolute(path)));
                 }
-            })
-        }))
-        .child(ui::menu_row("Open file", move || {
-            ask(&|file| {
+            }),
+        ),
+        ui::menu_row(
+            "Open file",
+            about(|store, path| {
                 if let Some(repo) = store.repo.get_untracked() {
-                    drop(open_path(repo.absolute(&file.path)));
+                    drop(open_path(repo.absolute(path)));
                 }
-            })
-        }))
-        .child(
-            ui::group_start(ui::menu_row("Discard changes…", move || {
-                ask(&|file| store.ask_discard(&file.path))
-            }))
-            .text_color(theme::DANGER),
-        )
+            }),
+        ),
+        ui::group_start(ui::menu_row(
+            "Discard changes…",
+            about(|store, path| store.ask_discard(path)),
+        ))
+        .text_color(theme::DANGER),
+    ]
 }
 
 /// What discarding a change asks before it does, in place: a row of two

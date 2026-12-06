@@ -20,6 +20,7 @@
 
 use std::{
     cell::{Cell, RefCell},
+    hash::{DefaultHasher, Hash, Hasher},
     rc::Rc,
     time::Duration,
 };
@@ -59,6 +60,14 @@ pub(super) const EXIT_MS: f32 = 120.0;
 /// How long the track is held before it pages again, and how often then.
 const REPEAT_DELAY: Duration = Duration::from_millis(300);
 const REPEAT_EVERY: Duration = Duration::from_millis(50);
+
+/// A row's identity for its list's `keys`, from the text that names it (a
+/// path, a commit's id), which is not copied to make it.
+pub(crate) fn row_key(name: &str) -> u64 {
+    let mut hasher = DefaultHasher::new();
+    name.hash(&mut hasher);
+    hasher.finish()
+}
 
 /// Where a scroll key moves the rows.
 #[derive(Clone, Copy)]
@@ -180,6 +189,16 @@ impl RowScroll {
     pub(crate) fn page(self, pages: f32) {
         let page = (self.viewport.get_untracked() * PAGE).max(KEY_LINE.0);
         self.by(pages * page);
+    }
+
+    /// The row `y` points below the top of the rows' viewport, where there
+    /// is one.
+    pub(crate) fn row_at(self, y: f32) -> Option<usize> {
+        if y < 0.0 {
+            return None;
+        }
+        let row = ((self.target.get_untracked() + y) / self.row).floor() as usize;
+        (row < self.count.get_untracked()).then_some(row)
     }
 
     /// `list` scrolled by this offset: the calls the list needs, made
@@ -439,6 +458,9 @@ impl RowScroll {
             .on_mouse_enter(move |_: &MouseEvent| over.set(true))
             .on_mouse_leave(move |_: &MouseEvent| over.set(false))
             .on_wheel(move |event: &WheelEvent| self.wheel(event))
+            // The bar lies over the rows' edge and is none of them: the
+            // secondary button on it is not about the row under it.
+            .on_context_menu(|_: &ContextMenuEvent| {})
             .claim_touches(TouchClaim::on_start())
             .keep_touches(true)
             .on_responder_grant(move |event: &ResponderEvent| {

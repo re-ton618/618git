@@ -17,9 +17,9 @@ mod scrollbar;
 
 pub(crate) use form::{Mark, check_mark, dropdown, label_column_row, segment};
 pub(crate) use icons::Icon;
-pub(crate) use menu::{bar_menu, group_start, menu_row, subject_menu};
+pub(crate) use menu::{MenuRow, RowMenu, bar_menu, group_start, menu_row, subject_menu};
 pub(crate) use panel::{Side, floating_panel};
-pub(crate) use row_scroll::RowScroll;
+pub(crate) use row_scroll::{RowScroll, row_key};
 pub(crate) use scrollbar::use_app_scrollbars;
 
 use nsh_core::{
