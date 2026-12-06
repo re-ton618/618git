@@ -1,5 +1,7 @@
 //! The Branches panel, which the app bar's branch cell opens: the branches
-//! to switch between, over the row that filters them and makes a new one.
+//! to switch between, each local one with the cells that merge it into the
+//! one checked out, rename it and delete it, over the row that filters
+//! them and makes a new one.
 
 use nsh_core::prelude::*;
 
@@ -8,13 +10,13 @@ use crate::{
     git::Branch,
     store::Store,
     theme,
-    ui::{self, Side, Tone, Voice},
+    ui::{self, Icon, Side, Tone, Voice},
 };
 
 const PANEL_WIDTH: Points = px(340.0);
 /// The most of the list that shows before it scrolls.
 const LIST_MAX_HEIGHT: Points = px(320.0);
-/// The trailing `Create` cell.
+/// The trailing `Create` (or `Rename`) cell.
 const ACTION_WIDTH: Points = px(60.0);
 /// A line's inset and text, and a note at its far edge.
 const LINE_PADDING: Points = px(10.0);
@@ -28,10 +30,15 @@ pub(super) fn panel(
     on_close: impl Fn() + Clone + 'static,
 ) -> Overlay {
     // The row's field does both: what is typed filters the list, and is
-    // the name of the branch `Create` makes.
+    // the name of the branch `Create` makes. While a branch is being
+    // renamed, it is that branch's new name instead.
     let draft = signal(String::new());
+    let renaming = signal(None::<String>);
     let shown = computed(move || {
-        let wanted = draft.get().trim().to_lowercase();
+        let wanted = match renaming.get() {
+            Some(_) => String::new(),
+            None => draft.get().trim().to_lowercase(),
+        };
         store.branches.with(|branches| {
             branches
                 .iter()
@@ -42,12 +49,12 @@ pub(super) fn panel(
     });
     let first =
         computed(move || shown.with(|shown| shown.first().map(|branch| branch.name.clone())));
-    // A name is free to make while no local branch has it.
-    let cannot_create = move || {
+    // A name is free to take while no local branch has it.
+    let cannot_name = move || {
         let name = draft.get();
         let name = name.trim();
         name.is_empty()
-            || store.busy.get().is_some()
+            || store.waiting()
             || store
                 .branches
                 .with(|branches| branches.iter().any(|b| !b.remote && b.name == name))
@@ -59,7 +66,19 @@ pub(super) fn panel(
         |branch: &Branch| (branch.name.clone(), branch.current),
         {
             let on_close = on_close.clone();
-            move |branch, _| line(store, branch.get_untracked(), first, on_close.clone())
+            move |branch, _| {
+                let rename = move |name: &str| {
+                    renaming.set(Some(name.to_owned()));
+                    draft.set(name.to_owned());
+                };
+                line(
+                    store,
+                    branch.get_untracked(),
+                    first,
+                    rename,
+                    on_close.clone(),
+                )
+            }
         },
     );
     let nothing = dynamic(move || {
@@ -75,13 +94,20 @@ pub(super) fn panel(
         })
     });
 
-    let create = {
+    let submit = {
         let on_close = on_close.clone();
         move || {
-            if untracked(cannot_create) {
+            if untracked(cannot_name) {
                 return;
             }
-            store.create_branch(&draft.get_untracked(), on_close.clone());
+            let name = draft.get_untracked();
+            match renaming.get_untracked() {
+                Some(branch) => store.rename_branch(&branch, &name, move || {
+                    renaming.set(None);
+                    draft.set(String::new());
+                }),
+                None => store.create_branch(&name, on_close.clone()),
+            }
         }
     };
     let entry = view()
@@ -99,21 +125,52 @@ pub(super) fn panel(
                 .test_id("branch-name")
                 .auto_focus(true)
                 .on_submit({
-                    let create = create.clone();
-                    move |_: &str| create()
+                    let submit = submit.clone();
+                    move |_: &str| submit()
                 }),
         )
         .child(
-            ui::button("Create", Tone::Accent)
-                .w(ACTION_WIDTH)
+            ui::button(
+                move || {
+                    match renaming.get() {
+                        Some(_) => "Rename",
+                        None => "Create",
+                    }
+                    .to_owned()
+                },
+                Tone::Accent,
+            )
+            .w(ACTION_WIDTH)
+            .flex_none()
+            .justify_center()
+            .border_l_1()
+            .border_color(theme::BORDER)
+            .label(move || match renaming.get() {
+                Some(branch) => format!("Rename {branch}"),
+                None => "Create branch".to_owned(),
+            })
+            .test_id("branch-create")
+            .disabled(cannot_name)
+            .on_press(submit),
+        )
+        // What gives the renaming up, while there is one.
+        .child(
+            ui::button("×", Tone::Quiet)
+                .w(ui::ROW_HEIGHT)
                 .flex_none()
                 .justify_center()
                 .border_l_1()
                 .border_color(theme::BORDER)
-                .label("Create branch")
-                .test_id("branch-create")
-                .disabled(cannot_create)
-                .on_press(create),
+                .label("Keep the branch's name")
+                .test_id("rename-cancel")
+                .style_when(
+                    move || renaming.with(|renaming| renaming.is_none()),
+                    |style| style.hidden(),
+                )
+                .on_press(move || {
+                    renaming.set(None);
+                    draft.set(String::new());
+                }),
         );
 
     let body = view()
@@ -126,54 +183,180 @@ pub(super) fn panel(
                 .child(view().w_full().flex_col().child(lines)),
         )
         .child(nothing)
+        .child(confirm_delete(store))
         .child(entry);
     ui::floating_panel(anchor, Side::Left, PANEL_WIDTH, "Branches", on_close, body)
 }
 
-/// A branch's line: its name, and at the far edge whose it is or when it
-/// last moved. Lines stack as a panel's rows do: each after the first with
+/// What deleting a branch asks before it forces it, in place: Git kept the
+/// branch because it has commits no other branch has, and says so; under
+/// its words, a row of two equal halves. Forcing it cannot be undone.
+fn confirm_delete(store: Store) -> impl IntoElement {
+    dynamic(move || {
+        store.deleting.get().map(|(branch, said)| {
+            let named = branch.clone();
+            view()
+                .test_id("confirm-delete")
+                .w_full()
+                .flex_none()
+                .flex_col()
+                .border_t_1()
+                .border_color(theme::BORDER)
+                .child(ui::strip(said, Voice::Waiting))
+                .child(
+                    view()
+                        .h(ui::ROW_HEIGHT + ui::EDGE)
+                        .w_full()
+                        .flex_row()
+                        .border_t_1()
+                        .border_color(theme::BORDER)
+                        .child(
+                            ui::button("Cancel", Tone::Normal)
+                                .flex_1()
+                                .justify_center()
+                                .test_id("delete-cancel")
+                                .on_press(move || store.answer_delete(false)),
+                        )
+                        .child(
+                            ui::button(format!("Delete {branch}"), Tone::Danger)
+                                .flex_1()
+                                .min_w(px(0.0))
+                                .justify_center()
+                                .border_l_1()
+                                .border_color(theme::DANGER)
+                                .label(format!("Delete {branch} and the commits only it has"))
+                                .test_id("delete-confirm")
+                                .disabled(move || store.waiting())
+                                .tooltip(ui::hint(move || {
+                                    format!(
+                                        "Delete {named} with the commits only it has. This cannot be undone."
+                                    )
+                                }))
+                                .on_press(move || store.answer_delete(true)),
+                        ),
+                )
+        })
+    })
+}
+
+/// A square trailing cell of a branch's line, with its left edge.
+fn cell(icon: Icon, store: Store) -> View {
+    ui::icon_cell(icon, ui::LINE_HEIGHT)
+        .border_l_1()
+        .border_color(theme::BORDER)
+        .disabled(move || store.waiting())
+        .hover(|style| style.bg(theme::SURFACE).text_color(theme::TEXT))
+}
+
+/// A branch's line: its name, at the far edge whose it is or when it last
+/// moved, and for a local one the cells that merge it in, rename it and
+/// delete it. Lines stack as a panel's rows do: each after the first with
 /// its top edge. The current one is on the surface in the accent; a press
 /// on another switches to it, and the secondary button opens its menu.
 fn line(
     store: Store,
     branch: Branch,
     first: Memo<Option<String>>,
+    rename: impl Fn(&str) + Clone + 'static,
     on_close: impl Fn() + Clone + 'static,
 ) -> impl IntoElement {
     let name = branch.name.clone();
+    let (current, local) = (branch.current, !branch.remote);
     let switch = {
-        let branch = branch.clone();
+        let (branch, on_close) = (branch.clone(), on_close.clone());
         move || {
             store.checkout(&branch);
             on_close();
         }
     };
+    let merge = {
+        let branch = branch.clone();
+        move || {
+            store.merge(&branch);
+            on_close();
+        }
+    };
+    let rename = {
+        let name = name.clone();
+        move || rename(&name)
+    };
+    let delete = {
+        let name = name.clone();
+        move || store.delete_branch(&name)
+    };
     let after_first = {
         let name = name.clone();
         move || first.with(|first| first.as_deref() != Some(name.as_str()))
     };
-    let note = if branch.current {
+    let note = if current {
         "current".to_owned()
     } else if branch.remote {
         "remote".to_owned()
     } else {
         format::ago(format::now(), branch.time)
     };
-    let current = branch.current;
-    let label = if branch.current {
+    let label = if current {
         format!("{name}, current branch")
     } else {
         format!("Switch to {name}")
     };
+    let into = store.status.with_untracked(|status| status.head.label());
+    let merge_says = format!("Merge {name} into {into}");
     let copied = name.clone();
+
+    let named = view()
+        .h_full()
+        .flex_1()
+        .min_w(px(0.0))
+        .flex()
+        .items_center()
+        .gap(LINE_PADDING)
+        .px(LINE_PADDING)
+        .child(text(name.clone()).flex_1().min_w(px(0.0)).truncate())
+        .child(
+            text(note)
+                .flex_none()
+                .tabular_nums()
+                .text_size(NOTE_TEXT_SIZE)
+                .text_color(theme::TEXT_FAINT),
+        );
+    // What is done to the branch, at the line's far edge: a branch is
+    // merged into the current one, so the current one has no such cell,
+    // and it is never the one deleted. A remote's is only switched to and
+    // merged in.
+    let merge_cell = (!current).then(|| {
+        let says = merge_says.clone();
+        cell(Icon::Merge, store)
+            .label(merge_says.clone())
+            .test_id(&format!("merge-{name}"))
+            .tooltip(ui::hint(move || says.clone()))
+            .on_press(merge.clone())
+    });
+    let rename_cell = local.then(|| {
+        cell(Icon::Rename, store)
+            .label(format!("Rename {name}"))
+            .test_id(&format!("rename-{name}"))
+            .tooltip(ui::hint(|| "Rename".to_owned()))
+            .on_press(rename.clone())
+    });
+    let delete_cell = (local && !current).then(|| {
+        ui::button("×", Tone::Quiet)
+            .w(ui::LINE_HEIGHT)
+            .flex_none()
+            .justify_center()
+            .border_l_1()
+            .border_color(theme::BORDER)
+            .label(format!("Delete {name}"))
+            .test_id(&format!("delete-{name}"))
+            .disabled(move || store.waiting())
+            .tooltip(ui::hint(|| "Delete".to_owned()))
+            .on_press(delete.clone())
+    });
     let face = view()
         .h(ui::LINE_HEIGHT)
         .w_full()
         .flex_none()
         .flex_row()
-        .items_center()
-        .gap(LINE_PADDING)
-        .px(LINE_PADDING)
         .border_color(theme::BORDER)
         .style_when(after_first, |style| style.border_t_1())
         .text_color(if current { theme::ACCENT } else { theme::TEXT })
@@ -185,7 +368,7 @@ fn line(
             selected: current,
             ..Default::default()
         })
-        .disabled(move || store.busy.get().is_some())
+        .disabled(move || store.waiting())
         .hover(|style| style.bg(theme::SURFACE))
         .active(|style| style.bg(theme::BORDER))
         .focus_visible(|style| style.outline(ui::EDGE).outline_color(theme::ACCENT))
@@ -195,18 +378,30 @@ fn line(
             move || name.clone()
         }))
         .on_press(switch.clone())
-        .child(text(name).flex_1().min_w(px(0.0)).truncate())
-        .child(
-            text(note)
-                .flex_none()
-                .tabular_nums()
-                .text_size(NOTE_TEXT_SIZE)
-                .text_color(theme::TEXT_FAINT),
-        );
+        .child(named)
+        .children(merge_cell)
+        .children(rename_cell)
+        .children(delete_cell);
 
-    ui::subject_menu(face)
-        .child(ui::menu_row("Switch", switch))
-        .child(ui::group_start(ui::menu_row("Copy name", move || {
-            drop(set_clipboard(copied.clone()));
-        })))
+    let menu = ui::subject_menu(face).child(ui::menu_row("Switch", switch));
+    let menu = if current {
+        menu
+    } else {
+        menu.child(ui::group_start(ui::menu_row(merge_says, merge)))
+    };
+    let copy = ui::menu_row("Copy name", move || {
+        drop(set_clipboard(copied.clone()));
+    });
+    let menu = match (local, current) {
+        (true, false) => menu.child(ui::menu_row("Rename…", rename)).child(copy),
+        (true, true) => menu
+            .child(ui::group_start(ui::menu_row("Rename…", rename)))
+            .child(copy),
+        (false, _) => menu.child(copy),
+    };
+    if local && !current {
+        menu.child(ui::group_start(ui::menu_row("Delete…", delete)).text_color(theme::DANGER))
+    } else {
+        menu
+    }
 }

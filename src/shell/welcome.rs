@@ -1,14 +1,17 @@
 //! What shows while no repository is open: the one floating piece that
-//! opens one, by its path, from a folder dialog, or again from the ones
-//! opened before.
+//! gets one. Its first row chooses what for: opening one that is on this
+//! machine (by its path, from a folder dialog, or again from the ones
+//! opened before), or cloning one from its URL into a folder. A folder
+//! that turns out to be no repository can be made one where the form says
+//! so.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
-use nsh_core::prelude::*;
+use nsh_core::{file_dialog::OpenDialog, prelude::*};
 
 use crate::{
     git::name_of,
-    store::Store,
+    store::{Entry, Store},
     theme,
     ui::{self, Tone},
 };
@@ -16,7 +19,7 @@ use crate::{
 /// The piece: at most this wide, with this much around it.
 const FORM_MAX_WIDTH: Points = px(360.0);
 const FORM_MARGIN: Points = px(16.0);
-/// The trailing `Open` cell, and a line's `×`.
+/// A trailing cell (`Open`, `Browse`, `Create`), and a line's `×`.
 const ACTION_WIDTH: Points = px(60.0);
 /// A remembered repository's inset, the room between its name and where it
 /// is, and the size that is written in.
@@ -26,53 +29,76 @@ const PLACE_TEXT_SIZE: Points = px(10.0);
 
 /// The entry form, in the middle of the window's body.
 pub(super) fn form(store: Store) -> View {
-    let typed = signal(String::new());
-    let open_typed = move || {
-        let path = typed.get_untracked();
-        let path = path.trim();
-        if !path.is_empty() {
-            store.open(PathBuf::from(path));
-        }
+    let is = move |entry: Entry| move || store.entry.get() == entry;
+    let choice = |entry: Entry, says: &'static str, id: &'static str| {
+        ui::segment(says, is(entry))
+            .flex_1()
+            .hover(|style| style.bg(theme::SURFACE))
+            .test_id(id)
+            // A clone that is running is the form's business until it ends.
+            .disabled(move || store.cloning.with(|cloning| cloning.is_some()))
+            .on_press(move || {
+                store.entry.set(entry);
+                store.opening.set(None);
+                store.creatable.set(None);
+            })
     };
-
-    let by_path = view()
+    let choose = view()
         .h(ui::ROW_HEIGHT)
         .w_full()
+        .flex_none()
         .flex_row()
+        .child(choice(Entry::Open, "Open", "entry-open"))
         .child(
-            ui::text_field(typed)
-                .flex_1()
-                .placeholder("Path of a repository")
-                .label("Repository path")
-                .test_id("open-path")
-                .on_submit(move |_: &str| open_typed()),
-        )
-        .child(
-            ui::button("Open", Tone::Normal)
-                .w(ACTION_WIDTH)
-                .flex_none()
-                .justify_center()
+            choice(Entry::Clone, "Clone", "entry-clone")
                 .border_l_1()
-                .border_color(theme::BORDER)
-                .label("Open the repository at the path")
-                .test_id("open-typed")
-                .on_press(open_typed),
+                .border_color(theme::BORDER),
         );
-    let by_dialog = row().child(
-        ui::button("Choose a folder…", Tone::Accent)
-            .flex_1()
-            .justify_center()
-            .test_id("choose-folder")
-            .on_press(move || store.choose_folder()),
-    );
-    let recent = each(
-        move || store.recent.get(),
-        |path: &String| path.clone(),
-        move |path, _| remembered(store, path.get_untracked()),
-    );
+
+    // What the last try has to say: why it failed, with the cell that makes
+    // a repository of a folder that is none.
     let said = dynamic(move || {
         store.opening.get().map(|said| {
-            ui::strip(said.text, said.voice)
+            let create = store.creatable.with(|folder| folder.is_some()).then(|| {
+                ui::strip_action("Create", Tone::Accent)
+                    .w(ACTION_WIDTH)
+                    .flex_none()
+                    .justify_center()
+                    .border_l_1()
+                    .border_color(theme::BORDER)
+                    .label("Make this folder a repository")
+                    .test_id("create-repository")
+                    .tooltip(ui::hint(|| {
+                        "Makes a new, empty repository in this folder".to_owned()
+                    }))
+                    .on_press(move || store.create_repository())
+            });
+            view()
+                .w_full()
+                .flex_none()
+                .flex_row()
+                .border_t_1()
+                .border_color(theme::BORDER)
+                .child(ui::strip(said.text, said.voice).flex_1().min_w(px(0.0)))
+                .children(create)
+        })
+    });
+    let cloning = computed(move || store.cloning.with(|cloning| cloning.is_some()));
+    let progress = dynamic(move || {
+        cloning.get().then(|| {
+            let text = move || {
+                store
+                    .cloning
+                    .with(|cloning| cloning.as_ref().map(|progress| progress.text.clone()))
+                    .unwrap_or_default()
+            };
+            let fraction = move || {
+                store
+                    .cloning
+                    .with(|cloning| cloning.as_ref().and_then(|progress| progress.fraction))
+            };
+            ui::progress(text, fraction)
+                .test_id("clone-progress")
                 .border_t_1()
                 .border_color(theme::BORDER)
         })
@@ -93,9 +119,10 @@ pub(super) fn form(store: Store) -> View {
                 .bg(theme::PANEL)
                 .border_1()
                 .border_color(theme::BORDER)
-                .child(by_path)
-                .child(by_dialog)
-                .child(recent)
+                .child(choose)
+                .child(open_rows(store).style_when(is(Entry::Clone), |style| style.hidden()))
+                .child(clone_rows(store).style_when(is(Entry::Open), |style| style.hidden()))
+                .child(progress)
                 .child(said),
         )
 }
@@ -109,6 +136,154 @@ fn row() -> View {
         .flex_row()
         .border_t_1()
         .border_color(theme::BORDER)
+}
+
+/// A trailing cell of a row, 60 wide with its left edge.
+fn action(says: &'static str, tone: Tone) -> View {
+    ui::button(says, tone)
+        .w(ACTION_WIDTH)
+        .flex_none()
+        .justify_center()
+        .border_l_1()
+        .border_color(theme::BORDER)
+}
+
+/// Opening: a path and its `Open`, the folder dialog, and the repositories
+/// opened before.
+fn open_rows(store: Store) -> View {
+    let typed = signal(String::new());
+    let open_typed = move || {
+        let path = typed.get_untracked();
+        let path = path.trim();
+        if !path.is_empty() {
+            store.open(PathBuf::from(path));
+        }
+    };
+    let by_path = row()
+        .child(
+            ui::text_field(typed)
+                .flex_1()
+                .placeholder("Path of a repository")
+                .label("Repository path")
+                .test_id("open-path")
+                .on_submit(move |_: &str| open_typed()),
+        )
+        .child(
+            action("Open", Tone::Normal)
+                .label("Open the repository at the path")
+                .test_id("open-typed")
+                .on_press(open_typed),
+        );
+    let by_dialog = row().child(
+        ui::button("Choose a folder…", Tone::Accent)
+            .flex_1()
+            .justify_center()
+            .test_id("choose-folder")
+            .on_press(move || store.choose_folder()),
+    );
+    let recent = each(
+        move || store.recent.get(),
+        |path: &String| path.clone(),
+        move |path, _| remembered(store, path.get_untracked()),
+    );
+    view()
+        .w_full()
+        .flex_none()
+        .flex_col()
+        .child(by_path)
+        .child(by_dialog)
+        .child(recent)
+}
+
+/// Cloning: the URL, the folder the clone goes into (in a folder of its
+/// own, named as Git names it) with the dialog that picks one, and the row
+/// that starts it, which stops it while it runs.
+fn clone_rows(store: Store) -> View {
+    let url = signal(String::new());
+    // Beside the repository opened last, to begin with: where the user
+    // keeps them.
+    let beside = store.recent.with_untracked(|recent| {
+        let last = recent.first()?;
+        Some(Path::new(last).parent()?.display().to_string())
+    });
+    let folder = signal(beside.unwrap_or_default());
+    let cloning = move || store.cloning.with(|cloning| cloning.is_some());
+    let start = move || {
+        if untracked(cloning) {
+            store.stop_clone();
+        } else {
+            store.clone_repository(&url.get_untracked(), &folder.get_untracked());
+        }
+    };
+    let browse = move || {
+        let dialog = OpenDialog::folders()
+            .title("Clone into")
+            .button_label("Choose");
+        spawn(async move {
+            if let Ok(picked) = pick_paths(dialog).await
+                && let Some(path) = picked.into_iter().flatten().next()
+            {
+                folder.set(path.display().to_string());
+            }
+        });
+    };
+    let missing =
+        move || url.with(|url| url.trim().is_empty()) || folder.with(|f| f.trim().is_empty());
+    view()
+        .w_full()
+        .flex_none()
+        .flex_col()
+        .child(
+            row().child(
+                ui::text_field(url)
+                    .flex_1()
+                    .placeholder("URL of a repository")
+                    .label("Repository URL")
+                    .test_id("clone-url")
+                    .disabled(cloning)
+                    .on_submit(move |_: &str| start()),
+            ),
+        )
+        .child(
+            row()
+                .child(
+                    ui::text_field(folder)
+                        .flex_1()
+                        .placeholder("Folder to clone into")
+                        .label("Folder to clone into")
+                        .test_id("clone-folder")
+                        .disabled(cloning)
+                        .on_submit(move |_: &str| start()),
+                )
+                .child(
+                    action("Browse", Tone::Normal)
+                        .label("Choose the folder to clone into")
+                        .test_id("clone-browse")
+                        .disabled(cloning)
+                        .on_press(browse),
+                ),
+        )
+        .child(
+            row().child(
+                ui::button(
+                    move || if cloning() { "Stop" } else { "Clone" }.to_owned(),
+                    Tone::Accent,
+                )
+                .flex_1()
+                .justify_center()
+                .label(move || {
+                    if cloning() {
+                        "Stop the clone"
+                    } else {
+                        "Clone the repository"
+                    }
+                    .to_owned()
+                })
+                .test_id("clone")
+                .disabled(move || !cloning() && missing())
+                .on_press(start),
+            ),
+        )
 }
 
 /// A repository opened before: its name and where it is, which open it

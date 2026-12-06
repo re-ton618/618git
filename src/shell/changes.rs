@@ -9,17 +9,27 @@ use crate::{
     git::{ChangeKind, FileStatus, Staged},
     store::Store,
     theme,
-    ui::{self, Mark, Tone, Voice},
+    ui::{self, Mark, RowScroll, Tone, Voice},
 };
 
 /// A changed file's line, and the title over the list: 28 and their line.
 const LINE: Points = px(29.0);
 /// The title's inset.
 const TITLE_PADDING: Points = px(10.0);
+/// The last commit's line: its inset, the note at its far edge, the room
+/// between its `Amend` and that cell's mark, and its trailing `Undo`.
+const LAST_PADDING: Points = px(10.0);
+const LAST_NOTE_TEXT_SIZE: Points = px(10.0);
+const LAST_GAP: Points = px(8.0);
+const UNDO_WIDTH: Points = px(60.0);
 
 pub(super) fn body(store: Store) -> View {
     let count = computed(move || store.status.with(|status| status.files.len()));
-    let list = virtual_list(move || count.get(), move |at| line(store, at))
+    let rows = element_ref();
+    let scroll = RowScroll::new(rows, LINE, move || count.get());
+    let list = scroll
+        .drive(virtual_list(move || count.get(), move |at| line(store, at)))
+        .element_ref(&rows)
         .estimated_item_size(LINE)
         .keys(move || {
             store.status.with(|status| {
@@ -30,9 +40,10 @@ pub(super) fn body(store: Store) -> View {
                     .collect::<Vec<_>>()
             })
         })
-        .empty(ui::strip("No local changes.", Voice::Plain))
-        .flex_1()
-        .min_h(px(0.0));
+        .empty(ui::strip("No local changes.", Voice::Plain));
+    let list = scroll
+        .frame(view().flex_1().min_h(px(0.0)), list, "Scroll the changes")
+        .test_id("changes-list");
 
     view()
         .test_id("changes")
@@ -255,6 +266,7 @@ fn confirm_discard(store: Store) -> impl IntoElement {
                         .border_color(theme::DANGER)
                         .label(format!("Discard the changes to {path}"))
                         .test_id("discard-confirm")
+                        .disabled(move || store.waiting())
                         .tooltip(ui::hint(move || {
                             format!("Discard the changes to {path}. This cannot be undone.")
                         }))
@@ -280,6 +292,18 @@ fn commit_form(store: Store) -> View {
         let status = store.status.get();
         let staged = status.staged_count();
         let branch = status.head.label();
+        if store.merging.with(|merging| merging.is_some()) {
+            return match store.conflicts() {
+                0 => "Commit the merge".to_owned(),
+                _ => "Settle the conflicts to commit".to_owned(),
+            };
+        }
+        if store.amend.get() {
+            return match staged {
+                0 => "Amend the last commit".to_owned(),
+                staged => format!("Amend with {}", format::counted(staged, "file")),
+            };
+        }
         if staged == 0 {
             "Stage changes to commit".to_owned()
         } else if branch.is_empty() {
@@ -292,6 +316,7 @@ fn commit_form(store: Store) -> View {
         .w_full()
         .flex_none()
         .flex_col()
+        .child(last_commit(store))
         .child(
             row().h(ui::ROW_HEIGHT + ui::EDGE).child(
                 ui::text_field(store.summary)
@@ -322,4 +347,136 @@ fn commit_form(store: Store) -> View {
                     .on_press(move || store.commit()),
             ),
         )
+}
+
+/// The last commit, over the form that makes the next one: its summary,
+/// when it was made, and the two things done to it. `Amend` is a check:
+/// while it is on, the form holds that commit's message and the next
+/// commit takes its place. `Undo` takes it back, its changes staged again
+/// and its message in the form. Both rewrite the commit, so neither is
+/// offered once a remote has it, nor for a merge: the line then says which
+/// in place of the commit's age. Absent before the first commit.
+fn last_commit(store: Store) -> impl IntoElement {
+    let refused = move || store.rewrite_refused();
+    let waits = move || refused().is_some() || store.waiting();
+    let summary = move || {
+        store
+            .last
+            .with(|last| last.as_ref().map(|last| last.summary.clone()))
+            .unwrap_or_default()
+    };
+    let note = move || match refused() {
+        Some(why) => why.to_owned(),
+        None => store.last.with(|last| {
+            last.as_ref()
+                .map(|last| format::ago(format::now(), last.time))
+                .unwrap_or_default()
+        }),
+    };
+    let hint = move || match refused() {
+        Some(why) => format!(
+            "{}\nNot amended or undone here: {why}. Both would rewrite it.",
+            summary()
+        ),
+        None => summary(),
+    };
+    let mark = move || {
+        if store.amend.get() {
+            Mark::Checked
+        } else {
+            Mark::Unchecked
+        }
+    };
+    let line = view()
+        .test_id("last-commit")
+        .h(LINE)
+        .w_full()
+        .flex_none()
+        .flex_row()
+        .border_t_1()
+        .border_color(theme::BORDER)
+        .child(
+            view()
+                .h_full()
+                .flex_1()
+                .min_w(px(0.0))
+                .flex()
+                .items_center()
+                .gap(LAST_GAP)
+                .px(LAST_PADDING)
+                .tooltip(ui::hint(hint))
+                .child(
+                    text(summary)
+                        .flex_1()
+                        .min_w(px(0.0))
+                        .truncate()
+                        .text_color(theme::TEXT_MUTED),
+                )
+                .child(
+                    text(note)
+                        .flex_none()
+                        .tabular_nums()
+                        .number_of_lines(1)
+                        .text_size(LAST_NOTE_TEXT_SIZE)
+                        .text_color(move || {
+                            if refused().is_some() {
+                                theme::WARNING.get()
+                            } else {
+                                theme::TEXT_FAINT.get()
+                            }
+                        }),
+                ),
+        )
+        .child(
+            view()
+                .h_full()
+                .flex_none()
+                .flex()
+                .items_center()
+                .gap(LAST_GAP)
+                .px(LAST_PADDING)
+                .border_l_1()
+                .border_color(theme::BORDER)
+                .role(AccessibilityRole::Checkbox)
+                .label("Amend the last commit")
+                .test_id("amend")
+                .accessibility_state(move || AccessibilityState {
+                    checked: Some(mark().checked()),
+                    disabled: waits(),
+                    ..Default::default()
+                })
+                .disabled(waits)
+                .transition_colors()
+                .hover(|style| style.bg(theme::SURFACE))
+                .active(|style| style.bg(theme::BORDER))
+                .focus_visible(|style| style.outline(ui::EDGE).outline_color(theme::ACCENT))
+                .disabled_style(|style| style.opacity(0.5))
+                .tooltip(ui::hint(|| {
+                    "The next commit takes the last one's place, with its message to edit"
+                        .to_owned()
+                }))
+                .on_press(move || store.set_amend(!store.amend.get_untracked()))
+                .child(text("Amend").number_of_lines(1))
+                .child(ui::check_mark(mark)),
+        )
+        .child(
+            ui::button("Undo", Tone::Normal)
+                .w(UNDO_WIDTH)
+                .flex_none()
+                .justify_center()
+                .border_l_1()
+                .border_color(theme::BORDER)
+                .label("Undo the last commit")
+                .test_id("undo-commit")
+                .disabled(waits)
+                .tooltip(ui::hint(|| {
+                    "Takes the last commit back: its changes are staged again, its message is in the form"
+                        .to_owned()
+                }))
+                .on_press(move || store.undo_commit()),
+        );
+    line.style_when(
+        move || store.last.with(|last| last.is_none()),
+        |style| style.hidden(),
+    )
 }

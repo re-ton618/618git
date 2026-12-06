@@ -14,7 +14,13 @@
 mod branch;
 mod diff;
 mod log;
+#[cfg(test)]
+mod patch_tests;
+#[cfg(test)]
+mod repo_tests;
 mod run;
+mod setup;
+mod stash;
 mod status;
 #[cfg(test)]
 pub(crate) mod tests;
@@ -24,9 +30,11 @@ use std::{
     path::{Path, PathBuf},
 };
 
-pub(crate) use branch::Branch;
-pub(crate) use diff::{Diff, DiffLine, LineKind};
-pub(crate) use log::{Commit, CommitDetail, CommitFile, PAGE};
+pub(crate) use branch::{Branch, Deletion, Merged, Merging};
+pub(crate) use diff::{Diff, DiffLine, LineKind, Side};
+pub(crate) use log::{Commit, CommitDetail, CommitFile, LastCommit, PAGE};
+pub(crate) use setup::{Progress, clone_target};
+pub(crate) use stash::Stash;
 pub(crate) use status::{ChangeKind, FileStatus, Head, Staged, Status, folder_of, name_of};
 
 /// What went wrong, in one sentence fit for a strip: Git's own words where

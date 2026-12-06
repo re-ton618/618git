@@ -7,11 +7,12 @@
 //! writes the answer back into the signals.
 
 use std::{
+    collections::BTreeSet,
     path::PathBuf,
     rc::Rc,
     sync::{
-        Condvar, Mutex,
-        atomic::{AtomicU64, Ordering},
+        Arc, Condvar, Mutex,
+        atomic::{AtomicBool, AtomicU64, Ordering},
     },
     time::Duration,
 };
@@ -19,7 +20,10 @@ use std::{
 use nsh_core::{element::Owner, file_dialog::OpenDialog, prelude::*};
 
 use crate::{
-    git::{self, Branch, Commit, CommitDetail, Diff, FileStatus, Repo, Staged, Status},
+    git::{
+        self, Branch, ChangeKind, Commit, CommitDetail, Deletion, Diff, FileStatus, LastCommit,
+        Merged, Merging, Progress, Repo, Side, Staged, Stash, Status,
+    },
     storage,
     theme::ActiveTheme,
     ui::{Mark, Voice},
@@ -27,6 +31,8 @@ use crate::{
 
 /// How long a strip that says something went well stays.
 const PASSED_FOR: Duration = Duration::from_secs(4);
+/// How often a clone's progress is taken from the thread that hears it.
+const PROGRESS_EVERY: Duration = Duration::from_millis(100);
 
 /// What the sidebar lists.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -35,6 +41,17 @@ pub(crate) enum Tab {
     Changes,
     /// The commits behind what is checked out.
     History,
+    /// The changes put aside.
+    Stashes,
+}
+
+/// What the entry form is for.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum Entry {
+    /// Opening a repository that is on this machine.
+    Open,
+    /// Cloning one from its URL.
+    Clone,
 }
 
 /// The diff a view shows.
@@ -58,6 +75,15 @@ pub(crate) enum Busy {
     Publishing,
     Switching,
     Discarding,
+    Undoing,
+    AddingRemote,
+    Renaming,
+    Deleting,
+    Merging,
+    Aborting,
+    Stashing,
+    Restoring,
+    Dropping,
 }
 
 impl Busy {
@@ -71,6 +97,15 @@ impl Busy {
             Self::Publishing => "Publishing the branch…",
             Self::Switching => "Switching branches…",
             Self::Discarding => "Discarding…",
+            Self::Undoing => "Undoing the commit…",
+            Self::AddingRemote => "Adding the remote…",
+            Self::Renaming => "Renaming the branch…",
+            Self::Deleting => "Deleting the branch…",
+            Self::Merging => "Merging…",
+            Self::Aborting => "Giving the merge up…",
+            Self::Stashing => "Stashing the changes…",
+            Self::Restoring => "Bringing the stash back…",
+            Self::Dropping => "Dropping the stash…",
         }
     }
 }
@@ -118,13 +153,22 @@ struct Lane {
     turn: Condvar,
 }
 
-static LANE: Lane = Lane {
-    next: AtomicU64::new(0),
-    serving: Mutex::new(0),
-    turn: Condvar::new(),
-};
+/// A line is only ever itself: the store's signal of it never changes.
+impl PartialEq for Lane {
+    fn eq(&self, other: &Self) -> bool {
+        std::ptr::eq(self, other)
+    }
+}
 
 impl Lane {
+    fn new() -> Self {
+        Self {
+            next: AtomicU64::new(0),
+            serving: Mutex::new(0),
+            turn: Condvar::new(),
+        }
+    }
+
     /// A place in the line, taken when the job is asked for.
     fn ticket(&self) -> u64 {
         self.next.fetch_add(1, Ordering::Relaxed)
@@ -159,6 +203,26 @@ impl Lane {
     }
 }
 
+/// What stops a clone that is running, when set. Each clone has its own.
+#[derive(Clone, Default)]
+struct Stop(Arc<AtomicBool>);
+
+impl PartialEq for Stop {
+    fn eq(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.0, &other.0)
+    }
+}
+
+/// Which of a file's two changes shows: the one it has, or `chosen` where
+/// some of it is staged and some is not.
+fn side_of(staged: Staged, chosen: Side) -> Side {
+    match staged {
+        Staged::None => Side::Unstaged,
+        Staged::All => Side::Staged,
+        Staged::Partial => chosen,
+    }
+}
+
 /// The folder named on the command line (`618git <folder>`), whose
 /// repository opens instead of the one that was open last.
 fn asked_for() -> Option<PathBuf> {
@@ -178,6 +242,8 @@ pub(crate) struct Store {
     /// The shell's owner: what a method starts lives as long as the app,
     /// not as long as the cell whose press called it.
     owner: Owner,
+    /// The line its local jobs wait in.
+    lane: Signal<Arc<Lane>>,
     pub theme: ActiveTheme,
 
     /// The repository shown.
@@ -188,6 +254,15 @@ pub(crate) struct Store {
     pub recent: Signal<Vec<String>>,
     /// What the entry form says about the last try to open one.
     pub opening: Signal<Option<Said>>,
+    /// What the entry form is for now: opening, or cloning.
+    pub entry: Signal<Entry>,
+    /// The folder the last try to open found to be no repository: one can
+    /// be made in it.
+    pub creatable: Signal<Option<PathBuf>>,
+    /// The clone that is running: how far Git says it is.
+    pub cloning: Signal<Option<Progress>>,
+    /// Set to stop the clone that is running.
+    clone_stop: Signal<Stop>,
 
     pub status: Signal<Rc<Status>>,
     pub branches: Signal<Rc<Vec<Branch>>>,
@@ -196,12 +271,25 @@ pub(crate) struct Store {
 
     /// The changed file whose diff shows, by its path.
     pub selected: Signal<Option<String>>,
+    /// Which of its two changes shows, where it has both: the one the user
+    /// chose ([`Self::shown_side`] is the one that does show).
+    side: Signal<Side>,
     pub diff: Signal<DiffState>,
+    /// The changed lines of the diff picked to stage or unstage, by where
+    /// they are among its lines, and the one the last pick began at.
+    pub picked: Signal<BTreeSet<usize>>,
+    anchor: Signal<Option<usize>>,
     /// The commit message being written.
     pub summary: Signal<String>,
     pub description: Signal<String>,
     /// The changed file the user asked to discard, until they confirm.
     pub discarding: Signal<Option<String>>,
+    /// The commit checked out: the one amending and undoing are about.
+    pub last: Signal<Option<Rc<LastCommit>>>,
+    /// The next commit takes the last one's place.
+    pub amend: Signal<bool>,
+    /// What was being written when amending began, to put back after.
+    draft: Signal<Option<(String, String)>>,
 
     pub commits: Signal<Rc<Vec<Commit>>>,
     /// Every commit is loaded: there is no more to ask for.
@@ -214,7 +302,28 @@ pub(crate) struct Store {
     pub commit_file: Signal<Option<String>>,
     pub commit_diff: Signal<DiffState>,
 
+    /// The merge that stopped half way, while there is one.
+    pub merging: Signal<Option<Rc<Merging>>>,
+    /// The local branch Git kept when asked to delete it, and what it said:
+    /// the question the Branches panel asks before it forces it.
+    pub deleting: Signal<Option<(String, String)>>,
+
+    /// The changes put aside, the newest first.
+    pub stashes: Signal<Rc<Vec<Stash>>>,
+    /// The stash opened, by its commit's id, what it holds, the file of it
+    /// whose diff shows, and that diff.
+    pub stash: Signal<Option<String>>,
+    pub stash_detail: Signal<Option<Rc<CommitDetail>>>,
+    pub stash_file: Signal<Option<String>>,
+    pub stash_diff: Signal<DiffState>,
+    /// The stash the user asked to drop, until they confirm.
+    pub dropping: Signal<Option<String>>,
+
     pub busy: Signal<Option<Busy>>,
+    /// Something was just done, and the repository is being read again:
+    /// what is known of it is from before. The controls wait for this too,
+    /// so none acts on a commit or a count that is no longer so.
+    settling: Signal<bool>,
     /// What the last thing done has to say.
     pub said: Signal<Option<Said>>,
 
@@ -223,6 +332,8 @@ pub(crate) struct Store {
     diff_turn: Signal<u64>,
     detail_turn: Signal<u64>,
     commit_diff_turn: Signal<u64>,
+    stash_turn: Signal<u64>,
+    stash_diff_turn: Signal<u64>,
 }
 
 impl Store {
@@ -232,20 +343,31 @@ impl Store {
         let settings = storage::load_settings();
         let store = Self {
             owner: Owner::current(),
+            lane: signal(Arc::new(Lane::new())),
             theme: ActiveTheme::restore(),
             repo: signal(None),
             restoring: signal(settings.open.is_some()),
             recent: signal(settings.recent.clone()),
             opening: signal(None),
+            entry: signal(Entry::Open),
+            creatable: signal(None),
+            cloning: signal(None),
+            clone_stop: signal(Stop::default()),
             status: signal(Rc::default()),
             branches: signal(Rc::default()),
             remotes: signal(Vec::new()),
             tab: signal(Tab::Changes),
             selected: signal(None),
+            side: signal(Side::Unstaged),
             diff: signal(DiffState::Nothing),
+            picked: signal(BTreeSet::new()),
+            anchor: signal(None),
             summary: signal(String::new()),
             description: signal(String::new()),
             discarding: signal(None),
+            last: signal(None),
+            amend: signal(false),
+            draft: signal(None),
             commits: signal(Rc::default()),
             history_end: signal(false),
             history_loading: signal(false),
@@ -253,11 +375,22 @@ impl Store {
             detail: signal(None),
             commit_file: signal(None),
             commit_diff: signal(DiffState::Nothing),
+            merging: signal(None),
+            deleting: signal(None),
+            stashes: signal(Rc::default()),
+            stash: signal(None),
+            stash_detail: signal(None),
+            stash_file: signal(None),
+            stash_diff: signal(DiffState::Nothing),
+            dropping: signal(None),
             busy: signal(None),
+            settling: signal(false),
             said: signal(None),
             diff_turn: signal(0),
             detail_turn: signal(0),
             commit_diff_turn: signal(0),
+            stash_turn: signal(0),
+            stash_diff_turn: signal(0),
         };
         if let Some(path) = asked_for().or(settings.open.map(PathBuf::from)) {
             store.restoring.set(true);
@@ -279,9 +412,10 @@ impl Store {
         let Some(repo) = self.repo.get_untracked() else {
             return;
         };
-        let (asked, ticket) = (repo.clone(), LANE.ticket());
+        let lane = self.lane.get_untracked();
+        let (asked, ticket) = (repo.clone(), lane.ticket());
         // Started here, not in the task: the ticket is always served.
-        let running = blocking(move || LANE.run(ticket, || job(&asked)));
+        let running = blocking(move || lane.run(ticket, || job(&asked)));
         self.owner.run(|| {
             spawn(async move {
                 let result = running.await.unwrap_or_else(|error| {
@@ -335,22 +469,38 @@ impl Store {
         job: impl FnOnce(&Repo) -> git::Result<()> + Send + 'static,
         then: impl FnOnce() + 'static,
     ) {
-        if self.busy.get_untracked().is_some() {
+        let passed = passed.into();
+        self.act_on(busy, remote, job, move |()| {
+            then();
+            Some(Said::new(Voice::Passed, passed))
+        });
+    }
+
+    /// [`Self::act`] for a job with more than one way to end well: `then`
+    /// is handed what it gave, and says how it went.
+    fn act_on<T: Send + 'static>(
+        self,
+        busy: Busy,
+        remote: bool,
+        job: impl FnOnce(&Repo) -> git::Result<T> + Send + 'static,
+        then: impl FnOnce(T) -> Option<Said> + 'static,
+    ) {
+        if untracked(|| self.waiting()) {
             return;
         }
-        let passed = passed.into();
         self.busy.set(Some(busy));
         self.said.set(None);
-        let done = move |result: git::Result<()>| {
-            self.busy.set(None);
-            match result {
-                Ok(()) => {
-                    self.say(Voice::Passed, passed);
-                    then();
-                }
+        let done = move |result: git::Result<T>| {
+            batch(|| {
+                self.busy.set(None);
+                self.settling.set(true);
+            });
+            match result.map(then) {
+                Ok(Some(said)) => self.say(said.voice, said.text),
+                Ok(None) => {}
                 Err(error) => self.say(Voice::Failed, error.to_string()),
             }
-            self.refresh();
+            self.refresh_then(move || self.settling.set(false));
             self.load_history();
         };
         if remote {
@@ -358,6 +508,13 @@ impl Store {
         } else {
             self.work(job, done);
         }
+    }
+
+    /// Whether the controls that change the repository wait (tracked):
+    /// something is running, or was just done and the repository is still
+    /// being read again.
+    pub(crate) fn waiting(self) -> bool {
+        self.busy.get().is_some() || self.settling.get()
     }
 
     /// Shows `text` in the sidebar's strip. What went well goes by itself
@@ -380,8 +537,10 @@ impl Store {
 
     /// Opens the repository `path` is in, and remembers it.
     pub(crate) fn open(self, path: PathBuf) {
+        self.creatable.set(None);
         self.opening
             .set(Some(Said::new(Voice::Plain, "Opening the repository…")));
+        let asked = path.clone();
         let running = blocking(move || Repo::open(&path));
         self.owner.run(|| {
             spawn(async move {
@@ -391,10 +550,117 @@ impl Store {
                 self.restoring.set(false);
                 match result {
                     Ok(repo) => self.opened(repo),
+                    Err(error) => {
+                        let why = error.to_string();
+                        // A folder that is no repository can become one.
+                        let plain = asked.is_dir() && why.ends_with("is not a Git repository.");
+                        self.not_opened(why);
+                        self.creatable.set(plain.then_some(asked));
+                    }
+                }
+            });
+        });
+    }
+
+    /// Makes the folder the last try to open found to be no repository
+    /// into one, and opens it.
+    pub(crate) fn create_repository(self) {
+        let Some(path) = self.creatable.get_untracked() else {
+            return;
+        };
+        self.creatable.set(None);
+        self.opening
+            .set(Some(Said::new(Voice::Plain, "Making the repository…")));
+        let running = blocking(move || Repo::init(&path));
+        self.owner.run(|| {
+            spawn(async move {
+                let result = running
+                    .await
+                    .unwrap_or_else(|error| Err(git::Error::new(error.to_string())));
+                match result {
+                    Ok(repo) => self.opened(repo),
                     Err(error) => self.not_opened(error.to_string()),
                 }
             });
         });
+    }
+
+    /// Clones the repository at `url` into a folder of its name in
+    /// `parent`, saying how far it is while it runs, and opens it.
+    pub(crate) fn clone_repository(self, url: &str, parent: &str) {
+        if self.cloning.with_untracked(|cloning| cloning.is_some()) {
+            return;
+        }
+        let (url, parent) = (url.trim().to_owned(), PathBuf::from(parent.trim()));
+        // What is asked for wrongly is said before anything runs.
+        if let Err(error) = git::clone_target(&url, &parent) {
+            self.opening
+                .set(Some(Said::new(Voice::Failed, error.to_string())));
+            return;
+        }
+        let stop = Arc::new(AtomicBool::new(false));
+        batch(|| {
+            self.creatable.set(None);
+            self.opening.set(None);
+            self.clone_stop.set(Stop(stop.clone()));
+            self.cloning.set(Some(Progress {
+                text: format!("Cloning {url}…"),
+                fraction: None,
+            }));
+        });
+        // Git reports on the thread that runs it; the latest report waits
+        // here for the UI's thread to take it.
+        let latest = Arc::new(Mutex::new(None::<Progress>));
+        let heard = latest.clone();
+        let running = blocking(move || {
+            Repo::clone_from(&url, &parent, &stop, |progress| {
+                *heard.lock().unwrap_or_else(|held| held.into_inner()) = Some(progress);
+            })
+        });
+        self.owner.run(|| {
+            let watching = spawn(async move {
+                loop {
+                    timer(PROGRESS_EVERY).await;
+                    let said = latest
+                        .lock()
+                        .unwrap_or_else(|held| held.into_inner())
+                        .take();
+                    if let Some(said) = said {
+                        self.cloning.set(Some(said));
+                    }
+                }
+            });
+            spawn(async move {
+                let result = running
+                    .await
+                    .unwrap_or_else(|error| Err(git::Error::new(error.to_string())));
+                watching.cancel();
+                self.cloning.set(None);
+                match result {
+                    Ok(repo) => {
+                        self.entry.set(Entry::Open);
+                        self.opened(repo);
+                    }
+                    Err(error) => self
+                        .opening
+                        .set(Some(Said::new(Voice::Failed, error.to_string()))),
+                }
+            });
+        });
+    }
+
+    /// Stops the clone that is running.
+    pub(crate) fn stop_clone(self) {
+        self.clone_stop
+            .get_untracked()
+            .0
+            .store(true, Ordering::Relaxed);
+    }
+
+    /// Closes the open repository and shows the entry form, set to clone.
+    pub(crate) fn show_clone(self) {
+        self.close();
+        self.entry.set(Entry::Clone);
     }
 
     /// Says why a repository did not open, where the user is looking: in
@@ -441,10 +707,16 @@ impl Store {
         self.remotes.set(Vec::new());
         self.tab.set(Tab::Changes);
         self.selected.set(None);
+        self.side.set(Side::Unstaged);
         self.diff.set(DiffState::Nothing);
+        self.picked.set(BTreeSet::new());
+        self.anchor.set(None);
         self.summary.set(String::new());
         self.description.set(String::new());
         self.discarding.set(None);
+        self.last.set(None);
+        self.amend.set(false);
+        self.draft.set(None);
         self.commits.set(Rc::default());
         self.history_end.set(false);
         self.history_loading.set(false);
@@ -452,7 +724,16 @@ impl Store {
         self.detail.set(None);
         self.commit_file.set(None);
         self.commit_diff.set(DiffState::Nothing);
+        self.merging.set(None);
+        self.deleting.set(None);
+        self.stashes.set(Rc::default());
+        self.stash.set(None);
+        self.stash_detail.set(None);
+        self.stash_file.set(None);
+        self.stash_diff.set(DiffState::Nothing);
+        self.dropping.set(None);
         self.busy.set(None);
+        self.settling.set(false);
         self.said.set(None);
     }
 
@@ -489,10 +770,25 @@ impl Store {
     /// branches and the remotes. Asked for after everything the app does,
     /// and whenever its window gets the focus back.
     pub(crate) fn refresh(self) {
+        self.refresh_then(|| {});
+    }
+
+    /// [`Self::refresh`], then `after`, once what was read is in place (or
+    /// could not be read).
+    fn refresh_then(self, after: impl FnOnce() + 'static) {
         self.work(
-            |repo| Ok((repo.status()?, repo.branches()?, repo.remotes()?)),
+            |repo| {
+                Ok((
+                    repo.status()?,
+                    repo.branches()?,
+                    repo.remotes()?,
+                    repo.last_commit()?,
+                    repo.merging()?,
+                    repo.stashes()?,
+                ))
+            },
             move |result| match result {
-                Ok((status, branches, remotes)) => {
+                Ok((status, branches, remotes, last, merging, stashes)) => {
                     let head_moved = self.status.with_untracked(|was| was.head != status.head);
                     batch(|| {
                         // The selection follows the file; when it is gone,
@@ -511,13 +807,34 @@ impl Store {
                         self.status.set(Rc::new(status));
                         self.branches.set(Rc::new(branches));
                         self.remotes.set(remotes);
+                        // Read again, the same commit is the same value:
+                        // what shows it is not drawn again.
+                        let same = self
+                            .last
+                            .with_untracked(|was| was.as_deref() == last.as_ref());
+                        if !same {
+                            self.last.set(last.map(Rc::new));
+                        }
+                        // The commit being amended is gone, or is not to
+                        // be rewritten any more (it was pushed meanwhile).
+                        self.merge_read(merging);
+                        if self.amend.get_untracked()
+                            && (!same || untracked(|| self.rewrite_refused()).is_some())
+                        {
+                            self.set_amend(false);
+                        }
+                        self.stashes_read(stashes);
                     });
                     self.load_diff();
                     if head_moved || self.tab.get_untracked() == Tab::History {
                         self.load_history();
                     }
+                    after();
                 }
-                Err(error) => self.say(Voice::Failed, error.to_string()),
+                Err(error) => {
+                    self.say(Voice::Failed, error.to_string());
+                    after();
+                }
             },
         );
     }
@@ -530,6 +847,61 @@ impl Store {
         }
     }
 
+    /// Takes in whether a merge is in progress, as just read. When one
+    /// begins, the commit form gets Git's message for the commit that
+    /// concludes it, unless something is being written there; when it is
+    /// over, a message that is still Git's goes again.
+    fn merge_read(self, merging: Option<Merging>) {
+        let was = self.merging.get_untracked();
+        if was.as_deref() == merging.as_ref() {
+            return;
+        }
+        let written = (
+            self.summary.get_untracked(),
+            self.description.get_untracked(),
+        );
+        match (&was, &merging) {
+            (None, Some(now)) if written.0.trim().is_empty() && written.1.trim().is_empty() => {
+                self.summary.set(now.summary.clone());
+                self.description.set(now.description.clone());
+            }
+            (Some(was), None) if written == (was.summary.clone(), was.description.clone()) => {
+                self.summary.set(String::new());
+                self.description.set(String::new());
+            }
+            _ => {}
+        }
+        self.merging.set(merging.map(Rc::new));
+    }
+
+    /// Takes in the stashes, as just read: the opened one stays open while
+    /// it is there, else the newest opens.
+    fn stashes_read(self, stashes: Vec<Stash>) {
+        if self.stashes.with_untracked(|known| **known == stashes) {
+            return;
+        }
+        let open = self
+            .stash
+            .get_untracked()
+            .filter(|id| stashes.iter().any(|stash| &stash.id == id));
+        let first = stashes.first().map(|stash| stash.id.clone());
+        let asked = self
+            .dropping
+            .get_untracked()
+            .filter(|id| stashes.iter().any(|stash| &stash.id == id));
+        self.dropping.set(asked);
+        self.stashes.set(Rc::new(stashes));
+        match open.or(first) {
+            Some(id) => self.open_stash(&id),
+            None => {
+                self.stash.set(None);
+                self.stash_detail.set(None);
+                self.stash_file.set(None);
+                self.stash_diff.set(DiffState::Nothing);
+            }
+        }
+    }
+
     /// Shows the diff of the changed file at `path`.
     pub(crate) fn select(self, path: &str) {
         if self
@@ -539,6 +911,44 @@ impl Store {
             return;
         }
         self.selected.set(Some(path.to_owned()));
+        self.unpick();
+        self.load_diff();
+    }
+
+    /// Which of the selected file's two changes shows (tracked): the one
+    /// it has, or the chosen one where it has both.
+    pub(crate) fn shown_side(self) -> Side {
+        let chosen = self.side.get();
+        let staged = self.selected.with(|path| {
+            let path = path.as_deref()?;
+            self.status
+                .with(|status| status.file(path).map(|file| file.staged))
+        });
+        staged.map_or(chosen, |staged| side_of(staged, chosen))
+    }
+
+    /// Whether the selected file has both changes to choose between
+    /// (tracked): some of it staged, some not.
+    pub(crate) fn has_both_sides(self) -> bool {
+        self.selected.with(|path| {
+            let Some(path) = path.as_deref() else {
+                return false;
+            };
+            self.status.with(|status| {
+                status
+                    .file(path)
+                    .is_some_and(|file| file.staged == Staged::Partial)
+            })
+        })
+    }
+
+    /// Shows `side` of the selected file's change.
+    pub(crate) fn show_side(self, side: Side) {
+        if self.side.get_untracked() == side {
+            return;
+        }
+        self.side.set(side);
+        self.unpick();
         self.load_diff();
     }
 
@@ -560,17 +970,111 @@ impl Store {
             self.diff.set(DiffState::Loading);
         }
         let has_commits = status.head.has_commits();
+        let side = side_of(file.staged, self.side.get_untracked());
         self.work(
-            move |repo| repo.diff_change(&file, has_commits),
+            move |repo| repo.diff_change(&file, side, has_commits),
             move |result| {
-                if self.diff_turn.get_untracked() == turn {
-                    self.diff.set(match result {
-                        Ok(diff) => DiffState::Ready(Rc::new(diff)),
-                        Err(error) => DiffState::Failed(error.to_string()),
+                if self.diff_turn.get_untracked() != turn {
+                    return;
+                }
+                let state = match result {
+                    Ok(diff) => DiffState::Ready(Rc::new(diff)),
+                    Err(error) => DiffState::Failed(error.to_string()),
+                };
+                // The same diff read again changes nothing on screen, and
+                // keeps what is picked in it; another one's lines are
+                // other lines.
+                if self.diff.with_untracked(|shown| *shown != state) {
+                    batch(|| {
+                        self.unpick();
+                        self.diff.set(state);
                     });
                 }
             },
         );
+    }
+
+    // ----- hunks and lines ---------------------------------------------
+
+    /// The diff that shows, where its hunks and lines can be staged or
+    /// unstaged apart.
+    fn split_diff(self) -> Option<Rc<Diff>> {
+        match self.diff.get_untracked() {
+            DiffState::Ready(diff) if diff.side.is_some() => Some(diff),
+            _ => None,
+        }
+    }
+
+    /// Picks the changed line at `index` of the diff, or lets go of it
+    /// when it is picked. `extend` (Shift held): picks every changed line
+    /// from the one picked before to this one.
+    pub(crate) fn pick_line(self, index: usize, extend: bool) {
+        let Some(diff) = self.split_diff() else {
+            return;
+        };
+        if !diff.is_change(index) {
+            return;
+        }
+        match self.anchor.get_untracked().filter(|_| extend) {
+            Some(anchor) => {
+                let lines = anchor.min(index)..anchor.max(index) + 1;
+                self.picked
+                    .update(|picked| picked.extend(diff.changes_in(lines)));
+            }
+            None => {
+                self.picked.update(|picked| {
+                    if !picked.remove(&index) {
+                        picked.insert(index);
+                    }
+                });
+                self.anchor.set(Some(index));
+            }
+        }
+    }
+
+    /// Lets go of every picked line.
+    pub(crate) fn unpick(self) {
+        if self.picked.with_untracked(|picked| !picked.is_empty()) {
+            self.picked.set(BTreeSet::new());
+        }
+        self.anchor.set(None);
+    }
+
+    /// Stages the picked lines, or unstages them where the staged change
+    /// shows.
+    pub(crate) fn apply_picked(self) {
+        self.apply_lines(self.picked.get_untracked());
+    }
+
+    /// Stages (or unstages) the hunk the line at `index` is in.
+    pub(crate) fn apply_hunk(self, index: usize) {
+        let Some(diff) = self.split_diff() else {
+            return;
+        };
+        if let Some(hunk) = diff.hunk_at(index) {
+            self.apply_lines(diff.changes_in(hunk.header..hunk.end));
+        }
+    }
+
+    /// Stages (or unstages) the one changed line at `index`.
+    pub(crate) fn apply_line(self, index: usize) {
+        self.apply_lines(BTreeSet::from([index]));
+    }
+
+    /// Applies the diff's `lines` to the index: the patch is built from
+    /// the diff that shows, for the side it is of.
+    fn apply_lines(self, lines: BTreeSet<usize>) {
+        let Some(diff) = self.split_diff() else {
+            return;
+        };
+        let Some(side) = diff.side else { return };
+        match diff.patch(&lines) {
+            Ok(patch) => {
+                self.unpick();
+                self.change(move |repo| repo.apply(&patch, side));
+            }
+            Err(error) => self.say(Voice::Failed, error.to_string()),
+        }
     }
 
     /// A job that changes the index or the working tree at once (no strip
@@ -641,6 +1145,10 @@ impl Store {
     /// The answer to [`Self::ask_discard`]: throws the change away when
     /// `confirmed`.
     pub(crate) fn answer_discard(self, confirmed: bool) {
+        // The question stays while what would answer it has to wait.
+        if confirmed && untracked(|| self.waiting()) {
+            return;
+        }
         let Some(path) = self.discarding.get_untracked() else {
             return;
         };
@@ -661,11 +1169,24 @@ impl Store {
     }
 
     /// Whether there is a commit to make (tracked): something staged, a
-    /// summary, and nothing else running.
+    /// summary, and nothing else running. An amended commit may change the
+    /// message alone.
     pub(crate) fn can_commit(self) -> bool {
-        self.busy.get().is_none()
-            && self.status.with(|status| status.staged_count() > 0)
-            && self.summary.with(|summary| !summary.trim().is_empty())
+        let ready = match self.merging.with(|merging| merging.is_some()) {
+            // The commit that concludes a merge may change nothing itself;
+            // it waits for every conflict to be settled.
+            true => self.conflicts() == 0,
+            false => self.amend.get() || self.status.with(|status| status.staged_count() > 0),
+        };
+        !self.waiting() && ready && self.summary.with(|summary| !summary.trim().is_empty())
+    }
+
+    /// How many files a merge left in conflict (tracked).
+    pub(crate) fn conflicts(self) -> usize {
+        self.status.with(|status| {
+            let conflicted = |file: &&FileStatus| file.kind == ChangeKind::Conflicted;
+            status.files.iter().filter(conflicted).count()
+        })
     }
 
     /// Commits what is staged with the message being written.
@@ -677,15 +1198,107 @@ impl Store {
             self.summary.get_untracked(),
             self.description.get_untracked(),
         );
-        let passed = format!("Committed “{}”.", summary.trim());
+        // The commit amended is the one the form's message was taken from.
+        let amend = self.amend.get_untracked();
+        let amended = self
+            .last
+            .with_untracked(|last| last.as_ref().map(|last| last.id.clone()))
+            .filter(|_| amend);
+        let passed = if amend {
+            format!("Amended the last commit: “{}”.", summary.trim())
+        } else {
+            format!("Committed “{}”.", summary.trim())
+        };
         self.act(
             Busy::Committing,
             false,
             passed,
-            move |repo| repo.commit(&summary, &description),
+            move |repo| repo.commit(&summary, &description, amended.as_deref()),
             move || {
-                self.summary.set(String::new());
-                self.description.set(String::new());
+                // What was being written before amending began comes back.
+                let (summary, description) = self.draft.get_untracked().unwrap_or_default();
+                batch(|| {
+                    self.amend.set(false);
+                    self.draft.set(None);
+                    self.summary.set(summary);
+                    self.description.set(description);
+                });
+            },
+        );
+    }
+
+    /// Why the last commit is not to be amended or undone, in a few words
+    /// (tracked); `None` while it may be. Both rewrite it, and the app has
+    /// no forced push: a commit a remote has stays as it is, and so does a
+    /// merge.
+    pub(crate) fn rewrite_refused(self) -> Option<&'static str> {
+        if self.merging.with(|merging| merging.is_some()) {
+            return Some("merge in progress");
+        }
+        self.last.with(|last| {
+            last.as_ref()
+                .map_or(Some("no commit yet"), |last| last.fixed())
+        })
+    }
+
+    /// Turns amending on or off. On, the form holds the last commit's
+    /// message, and the next commit takes its place; off, the form holds
+    /// again what was being written before.
+    pub(crate) fn set_amend(self, on: bool) {
+        if on == self.amend.get_untracked() {
+            return;
+        }
+        if on {
+            let Some(last) = self.last.get_untracked() else {
+                return;
+            };
+            if untracked(|| self.rewrite_refused()).is_some() {
+                return;
+            }
+            batch(|| {
+                self.draft.set(Some((
+                    self.summary.get_untracked(),
+                    self.description.get_untracked(),
+                )));
+                self.summary.set(last.summary.clone());
+                self.description.set(last.description.clone());
+                self.amend.set(true);
+            });
+        } else {
+            let (summary, description) = self.draft.get_untracked().unwrap_or_default();
+            batch(|| {
+                self.draft.set(None);
+                self.summary.set(summary);
+                self.description.set(description);
+                self.amend.set(false);
+            });
+        }
+    }
+
+    /// Takes the last commit back: what it changed is staged again, and its
+    /// message is in the form to commit it anew.
+    pub(crate) fn undo_commit(self) {
+        let Some(last) = self.last.get_untracked() else {
+            return;
+        };
+        if untracked(|| self.rewrite_refused()).is_some() {
+            return;
+        }
+        let last = (*last).clone();
+        let (summary, description) = (last.summary.clone(), last.description.clone());
+        let passed = format!("Undid “{summary}”: its changes are staged again.");
+        self.act(
+            Busy::Undoing,
+            false,
+            passed,
+            move |repo| repo.undo_commit(&last),
+            move || {
+                batch(|| {
+                    self.amend.set(false);
+                    self.draft.set(None);
+                    self.summary.set(summary);
+                    self.description.set(description);
+                });
             },
         );
     }
@@ -802,31 +1415,175 @@ impl Store {
     }
 
     fn load_commit_diff(self) {
-        let turn = self.commit_diff_turn.get_untracked() + 1;
-        self.commit_diff_turn.set(turn);
-        let detail = self.detail.get_untracked();
-        let file = self.commit_file.get_untracked().and_then(|path| {
+        self.load_file_diff(
+            self.detail,
+            self.commit_file,
+            self.commit_diff,
+            self.commit_diff_turn,
+        );
+    }
+
+    /// Reads the diff of the `file` picked among an opened commit's (or an
+    /// opened stash's) into `diff`.
+    fn load_file_diff(
+        self,
+        detail: Signal<Option<Rc<CommitDetail>>>,
+        file: Signal<Option<String>>,
+        diff: Signal<DiffState>,
+        turns: Signal<u64>,
+    ) {
+        let turn = turns.get_untracked() + 1;
+        turns.set(turn);
+        let detail = detail.get_untracked();
+        let file = file.get_untracked().and_then(|path| {
             let detail = detail.as_ref()?;
             let file = detail.files.iter().find(|file| file.path == path)?;
             Some((detail.commit.id.clone(), file.clone()))
         });
         let Some((id, file)) = file else {
-            self.commit_diff.set(DiffState::Nothing);
+            diff.set(DiffState::Nothing);
             return;
         };
-        if !matches!(self.commit_diff.get_untracked(), DiffState::Ready(_)) {
-            self.commit_diff.set(DiffState::Loading);
+        if !matches!(diff.get_untracked(), DiffState::Ready(_)) {
+            diff.set(DiffState::Loading);
         }
         self.work(
             move |repo| repo.diff_commit_file(&id, &file),
             move |result| {
-                if self.commit_diff_turn.get_untracked() == turn {
-                    self.commit_diff.set(match result {
+                if turns.get_untracked() == turn {
+                    diff.set(match result {
                         Ok(diff) => DiffState::Ready(Rc::new(diff)),
                         Err(error) => DiffState::Failed(error.to_string()),
                     });
                 }
             },
+        );
+    }
+
+    // ----- stashes -----------------------------------------------------
+
+    /// The stash `id` names, among the ones listed.
+    fn stash_named(self, id: &str) -> Option<Stash> {
+        self.stashes
+            .with_untracked(|stashes| stashes.iter().find(|stash| stash.id == id).cloned())
+    }
+
+    /// Opens the stash `id`: the files it holds, and the diff of the first.
+    pub(crate) fn open_stash(self, id: &str) {
+        let Some(stash) = self.stash_named(id) else {
+            return;
+        };
+        let turn = self.stash_turn.get_untracked() + 1;
+        self.stash_turn.set(turn);
+        self.stash.set(Some(stash.id.clone()));
+        self.work(
+            move |repo| repo.stash_detail(&stash),
+            move |result| {
+                if self.stash_turn.get_untracked() != turn {
+                    return;
+                }
+                match result {
+                    Ok(detail) => {
+                        let first = detail.files.first().map(|file| file.path.clone());
+                        batch(|| {
+                            self.stash_detail.set(Some(Rc::new(detail)));
+                            self.stash_file.set(first);
+                        });
+                        self.load_stash_diff();
+                    }
+                    Err(error) => self.say(Voice::Failed, error.to_string()),
+                }
+            },
+        );
+    }
+
+    /// Shows the diff of the opened stash's file at `path`.
+    pub(crate) fn select_stash_file(self, path: &str) {
+        if self
+            .stash_file
+            .with_untracked(|now| now.as_deref() == Some(path))
+        {
+            return;
+        }
+        self.stash_file.set(Some(path.to_owned()));
+        self.load_stash_diff();
+    }
+
+    fn load_stash_diff(self) {
+        self.load_file_diff(
+            self.stash_detail,
+            self.stash_file,
+            self.stash_diff,
+            self.stash_diff_turn,
+        );
+    }
+
+    /// Puts every change aside as a stash called `message` (Git names it
+    /// where that is empty); `then` runs once it is.
+    pub(crate) fn stash_all(self, message: &str, then: impl FnOnce() + 'static) {
+        let message = message.trim().to_owned();
+        self.act(
+            Busy::Stashing,
+            false,
+            "Stashed the changes.",
+            move |repo| repo.stash_all(&message),
+            then,
+        );
+    }
+
+    /// Brings the stash `id` back into the working tree. `pop`: and drops
+    /// it, once it is back.
+    pub(crate) fn restore_stash(self, id: &str, pop: bool) {
+        let Some(stash) = self.stash_named(id) else {
+            return;
+        };
+        let passed = if pop {
+            format!("Popped “{}”.", stash.title())
+        } else {
+            format!("Applied “{}”: the stash is kept.", stash.title())
+        };
+        self.dropping.set(None);
+        self.act(
+            Busy::Restoring,
+            false,
+            passed,
+            move |repo| {
+                if pop {
+                    repo.stash_pop(&stash)
+                } else {
+                    repo.stash_apply(&stash)
+                }
+            },
+            move || self.tab.set(Tab::Changes),
+        );
+    }
+
+    /// Asks whether to drop the stash `id`: the Stashes tab's confirm row
+    /// shows until it is answered.
+    pub(crate) fn ask_drop(self, id: &str) {
+        self.dropping.set(Some(id.to_owned()));
+    }
+
+    /// The answer to [`Self::ask_drop`]: throws the stash away when
+    /// `confirmed`.
+    pub(crate) fn answer_drop(self, confirmed: bool) {
+        if confirmed && untracked(|| self.waiting()) {
+            return;
+        }
+        let Some(id) = self.dropping.get_untracked() else {
+            return;
+        };
+        self.dropping.set(None);
+        let Some(stash) = self.stash_named(&id).filter(|_| confirmed) else {
+            return;
+        };
+        let passed = format!("Dropped “{}”.", stash.title());
+        self.act(
+            Busy::Dropping,
+            false,
+            passed,
+            move |repo| repo.stash_drop(&stash),
+            || {},
         );
     }
 
@@ -858,6 +1615,117 @@ impl Store {
             false,
             passed,
             move |repo| repo.create_branch(&name),
+            then,
+        );
+    }
+
+    /// Gives the local branch `branch` the name `to`; `then` runs once it
+    /// has it.
+    pub(crate) fn rename_branch(self, branch: &str, to: &str, then: impl FnOnce() + 'static) {
+        let (branch, to) = (branch.to_owned(), to.trim().to_owned());
+        let passed = format!("Renamed {branch} to {to}.");
+        self.act(
+            Busy::Renaming,
+            false,
+            passed,
+            move |repo| repo.rename_branch(&branch, &to),
+            then,
+        );
+    }
+
+    /// Deletes the local branch `branch`. Where Git keeps it because it
+    /// has commits no other branch has, the Branches panel asks, in Git's
+    /// words, before it is forced ([`Self::answer_delete`]).
+    pub(crate) fn delete_branch(self, branch: &str) {
+        let branch = branch.to_owned();
+        let named = branch.clone();
+        self.deleting.set(None);
+        self.act_on(
+            Busy::Deleting,
+            false,
+            move |repo| repo.delete_branch(&branch, false),
+            move |deletion| match deletion {
+                Deletion::Done => Some(Said::new(Voice::Passed, format!("Deleted {named}."))),
+                Deletion::Unmerged(said) => {
+                    self.deleting.set(Some((named, said)));
+                    None
+                }
+            },
+        );
+    }
+
+    /// The answer to the question [`Self::delete_branch`] left: deletes the
+    /// branch whatever only it has, when `confirmed`.
+    pub(crate) fn answer_delete(self, confirmed: bool) {
+        if confirmed && untracked(|| self.waiting()) {
+            return;
+        }
+        let Some((branch, _)) = self.deleting.get_untracked() else {
+            return;
+        };
+        self.deleting.set(None);
+        if !confirmed {
+            return;
+        }
+        let passed = format!("Deleted {branch}, and the commits only it had.");
+        self.act(
+            Busy::Deleting,
+            false,
+            passed,
+            move |repo| repo.delete_branch(&branch, true).map(drop),
+            || {},
+        );
+    }
+
+    /// Merges `branch` into what is checked out. A merge that stops in
+    /// conflict stays in progress: the sidebar says so until it is
+    /// concluded by a commit or given up.
+    pub(crate) fn merge(self, branch: &Branch) {
+        let name = branch.name.clone();
+        let into = self.status.with_untracked(|status| status.head.label());
+        let merged = name.clone();
+        self.act_on(
+            Busy::Merging,
+            false,
+            move |repo| repo.merge(&name),
+            move |merged_how| {
+                Some(match merged_how {
+                    Merged::Done => {
+                        Said::new(Voice::Passed, format!("Merged {merged} into {into}."))
+                    }
+                    Merged::UpToDate => {
+                        Said::new(Voice::Plain, format!("{into} has all of {merged} already."))
+                    }
+                    Merged::Conflicted(said) => {
+                        self.tab.set(Tab::Changes);
+                        Said::new(Voice::Failed, said)
+                    }
+                })
+            },
+        );
+    }
+
+    /// Gives the merge in progress up.
+    pub(crate) fn abort_merge(self) {
+        self.act(
+            Busy::Aborting,
+            false,
+            "Gave the merge up: everything is as it was before it.",
+            |repo| repo.abort_merge(),
+            || {},
+        );
+    }
+
+    /// Tells the repository of the remote at `url`, by `name`; `then` runs
+    /// once it knows it.
+    pub(crate) fn add_remote(self, name: &str, url: &str, then: impl FnOnce() + 'static) {
+        let (name, url) = (name.trim().to_owned(), url.trim().to_owned());
+        let passed = format!("Added the remote {name}.");
+        self.act(
+            Busy::AddingRemote,
+            false,
+            passed,
+            move |repo| repo.add_remote(&name, &url),
             then,
         );
     }

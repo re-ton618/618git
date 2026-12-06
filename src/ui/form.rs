@@ -18,6 +18,8 @@ const LIST_MAX_HEIGHT: Points = px(320.0);
 const MARK_SIZE: Points = px(12.0);
 const MARK_TEXT_SIZE: Points = px(9.0);
 const MARK_PART_SIZE: Points = px(6.0);
+/// The fill of the chosen cell of a choice: a tint of the accent.
+const CHOSEN_TINT: f32 = 0.10;
 /// The room between a dropdown's value and its `▾`.
 const TRIGGER_GAP: Points = px(6.0);
 
@@ -108,6 +110,39 @@ fn select_from(
         .item_style(|style| style.h(ITEM_HEIGHT).px(CELL_PADDING).flex().items_center())
         // The rows' states are classes; every role is a Tailwind color.
         .item_class("focus:bg-surface selected:text-accent")
+}
+
+/// One cell of a choice of two or three, which is a row of them side by
+/// side, each as wide as the others: the chosen one in the accent on a tint
+/// of it. The caller gives it its width (or `flex_1`), its edge, the hover
+/// fill of the bar it is in, its `test_id` and its `on_press`.
+pub(crate) fn segment(says: &'static str, chosen: impl Fn() -> bool + Copy + 'static) -> View {
+    view()
+        .h_full()
+        .flex()
+        .items_center()
+        .justify_center()
+        .px(CELL_PADDING)
+        .text_size(TEXT_SIZE)
+        .text_color(move || {
+            if chosen() {
+                theme::ACCENT.get()
+            } else {
+                theme::TEXT_MUTED.get()
+            }
+        })
+        .style_when(chosen, |style| style.bg(theme::ACCENT.opacity(CHOSEN_TINT)))
+        .role(AccessibilityRole::Button)
+        .label(says)
+        .accessibility_state(move || AccessibilityState {
+            selected: chosen(),
+            ..Default::default()
+        })
+        .transition_colors()
+        .active(|style| style.bg(theme::BORDER))
+        .focus_visible(|style| style.outline(super::EDGE).outline_color(theme::ACCENT))
+        .disabled_style(|style| style.opacity(0.5))
+        .child(text(says).number_of_lines(1))
 }
 
 /// How much of what a check line stands for is checked.

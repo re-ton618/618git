@@ -1,6 +1,8 @@
-//! The shared 618 controls: text fields, flat buttons, tooltips, strips,
+//! The shared 618 controls: text fields, flat buttons, tooltips, strips
+//! (a message's, and the one that shows progress),
 //! settings rows ([`form`]), menus ([`menu`]), floating panels ([`panel`]),
-//! icons ([`icons`]) and the app's scroll bar ([`scrollbar`]).
+//! icons ([`icons`]), the app's scroll bar ([`scrollbar`]) and the long
+//! lists' scrolling, which the app drives ([`row_scroll`]).
 //!
 //! Every screen draws with these and with NSH's primitives, never with an
 //! unstyled `nsh_base` part: each of those is wrapped here once, with the
@@ -10,12 +12,14 @@ mod form;
 mod icons;
 mod menu;
 mod panel;
+mod row_scroll;
 mod scrollbar;
 
-pub(crate) use form::{Mark, check_mark, dropdown, label_column_row};
+pub(crate) use form::{Mark, check_mark, dropdown, label_column_row, segment};
 pub(crate) use icons::Icon;
 pub(crate) use menu::{bar_menu, group_start, menu_row, subject_menu};
 pub(crate) use panel::{Side, floating_panel};
+pub(crate) use row_scroll::RowScroll;
 pub(crate) use scrollbar::use_app_scrollbars;
 
 use nsh_core::{
@@ -139,6 +143,17 @@ pub(crate) enum Tone {
 /// width, its edge, its `label` where the text does not say enough, its
 /// `test_id` and its `on_press`.
 pub(crate) fn button(says: impl IntoReactive<SharedString>, tone: Tone) -> View {
+    cell(says, tone).h_full()
+}
+
+/// A [`button`] beside a strip, in the strip's row: as tall as the strip
+/// is, however many lines it runs to.
+pub(crate) fn strip_action(says: impl IntoReactive<SharedString>, tone: Tone) -> View {
+    cell(says, tone)
+}
+
+/// A flat text cell with its states, whose height its row gives it.
+fn cell(says: impl IntoReactive<SharedString>, tone: Tone) -> View {
     let color = match tone {
         Tone::Normal => theme::TEXT,
         Tone::Accent => theme::ACCENT,
@@ -146,7 +161,6 @@ pub(crate) fn button(says: impl IntoReactive<SharedString>, tone: Tone) -> View 
         Tone::Danger => theme::DANGER,
     };
     view()
-        .h_full()
         .flex()
         .items_center()
         .px(CELL_PADDING)
@@ -218,6 +232,42 @@ pub(crate) fn strip(said: impl IntoReactive<SharedString>, voice: Voice) -> View
             .border_l_color(role)
             .bg(role.opacity(STRIP_TINT))
     }
+}
+
+/// How far something long is, as a strip: its fill is a tint of the accent
+/// up to `fraction` of its width (none while that is not known), and `said`
+/// says the rest, the figure included.
+pub(crate) fn progress(
+    said: impl IntoReactive<SharedString>,
+    fraction: impl Fn() -> Option<f32> + 'static,
+) -> View {
+    view()
+        .relative()
+        .w_full()
+        .flex_none()
+        .role(AccessibilityRole::Progressbar)
+        .child(
+            view()
+                .absolute()
+                .top(px(0.0))
+                .bottom(px(0.0))
+                .left(px(0.0))
+                .w(move || relative(fraction().unwrap_or(0.0).clamp(0.0, 1.0)))
+                .bg(theme::ACCENT.opacity(STRIP_TINT)),
+        )
+        .child(
+            view()
+                .w_full()
+                .px(CELL_PADDING)
+                .py(STRIP_PADDING_Y)
+                .text_size(TEXT_SIZE)
+                .text_color(theme::TEXT_MUTED)
+                .child(
+                    text(said)
+                        .tabular_nums()
+                        .line_height(LineHeight::Multiple(1.5)),
+                ),
+        )
 }
 
 /// A tag: a 9pt uppercase label, semibold and spaced, in the color of its

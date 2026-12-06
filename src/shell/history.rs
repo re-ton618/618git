@@ -8,7 +8,7 @@ use crate::{
     git::Commit,
     store::Store,
     theme,
-    ui::{self, Voice},
+    ui::{self, RowScroll, Voice},
 };
 
 /// A commit's line: its summary over who made it and when, and its line.
@@ -26,7 +26,11 @@ const REFS_MAX_WIDTH: Points = px(150.0);
 
 pub(super) fn body(store: Store) -> View {
     let count = computed(move || store.commits.with(|commits| commits.len()));
-    let list = virtual_list(move || count.get(), move |at| line(store, at))
+    let rows = element_ref();
+    let scroll = RowScroll::new(rows, LINE, move || count.get());
+    let list = scroll
+        .drive(virtual_list(move || count.get(), move |at| line(store, at)))
+        .element_ref(&rows)
         .estimated_item_size(LINE)
         .keys(move || {
             store.commits.with(|commits| {
@@ -37,9 +41,12 @@ pub(super) fn body(store: Store) -> View {
             })
         })
         .empty(ui::strip("No commits yet.", Voice::Plain))
-        .on_load_more(move || store.load_more_history())
-        .flex_1()
-        .min_h(px(0.0));
+        // The engine asks for the next page as the rows near their end,
+        // wherever the offset came from: the app's scroll commands too.
+        .on_load_more(move || store.load_more_history());
+    let list = scroll
+        .frame(view().flex_1().min_h(px(0.0)), list, "Scroll the history")
+        .test_id("history-list");
 
     view()
         .test_id("history")

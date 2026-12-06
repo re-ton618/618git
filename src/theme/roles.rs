@@ -58,6 +58,19 @@ impl IntoReactive<AdaptiveColor> for Role {
     }
 }
 
+impl Role {
+    /// Its color laid over `under`'s, as one opaque color: the fill of a
+    /// block that covers what scrolls beneath it, yet reads as the tinted
+    /// block beside it.
+    pub(crate) fn over(self, under: Role) -> AdaptiveColor {
+        let (over, under) = (self.get(), under.get());
+        AdaptiveColor {
+            light: under.light.blend(over.light),
+            dark: under.dark.blend(over.dark),
+        }
+    }
+}
+
 /// For props that take one color (a field's caret, placeholder, selection).
 impl IntoReactive<Hsla> for Role {
     fn into_reactive(self) -> Reactive<Hsla> {

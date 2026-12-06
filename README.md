@@ -13,22 +13,47 @@ left it in. Git 2.31 or newer must be on `PATH`.
 
 - **Repositories.** Opens one by its path or from a folder dialog
   (`Ctrl+O`), from any folder inside it; remembers the ones opened and
-  reopens the last. `618git <folder>` opens that one.
+  reopens the last. `618git <folder>` opens that one. The entry form also
+  clones one from its URL into a folder, showing Git's progress as it
+  goes (it can be stopped), and makes a repository of a folder that is
+  none yet.
 - **Changes.** Lists every file that differs from the last commit with how
-  it changed (`A` `M` `D` `R` `!`), and shows the selected file's diff
-  against the last commit, staged or not. A file's mark stages or unstages
-  it (partly staged files show it); the title's mark does all of them.
+  it changed (`A` `M` `D` `R` `!`). A file's mark stages or unstages all
+  of it (partly staged files show it); the title's mark does all of them.
   Discarding a change asks again in place.
+- **Diff.** A file has two changes, and each is a diff of its own: what is
+  not staged yet, and what is. A file with both has the choice of two in
+  the content's header. A hunk's header stages the hunk (or unstages it)
+  by the cell where its line numbers would be; a changed line is picked by
+  its numbers (Shift picks through to it), and the header's cell stages
+  what is picked. A line's menu does both at once. Lines never wrap: a
+  wide diff scrolls sideways under its line numbers. New, binary and
+  conflicted files are staged whole.
 - **Commit.** A summary, a description, and the row that commits what is
-  staged to the branch (`Return` in the summary, or `Ctrl+Return`).
+  staged to the branch (`Return` in the summary, or `Ctrl+Return`). The
+  line over it names the last commit: `Amend` puts its message in the form
+  and has the next commit take its place, `Undo` takes it back with its
+  changes staged and its message in the form. Neither is offered for a
+  commit a remote already has, nor for a merge: the app never forces a
+  push.
 - **History.** The commits behind what is checked out, read 300 at a time
   as the list is scrolled. An opened commit shows its message, the files it
   changed and each file's diff against its first parent.
 - **Branches.** The branch cell opens the panel that lists local branches
   and the remotes' untracked ones, filters them, switches to one and makes a
-  new one.
+  new one. A line's cells merge its branch into the one checked out, rename
+  it and delete it. A branch with commits of its own is only deleted after
+  the panel has asked, in Git's words; a remote's branch never is.
+- **Merges.** A merge that stops in conflict (from the panel, or a pull)
+  is said in a strip that stays, with the cell that gives it up. The
+  commit form holds Git's message for it, and commits once every file in
+  conflict has been settled and staged.
+- **Stashes.** A tab of the sidebar: stash every change, untracked files
+  too, under a name; an opened stash shows its files and diffs as a commit
+  does, and is applied, popped or dropped (which asks again in place).
 - **Remote.** One cell does the next step: publish the branch, pull what is
-  behind, push what is ahead, else fetch.
+  behind, push what is ahead, else fetch. While the repository has no
+  remote, it opens the panel that adds one.
 - **Themes.** 25 bundled, Dark first, switched live from Settings.
 
 The window reads the repository again whenever it gets the focus back, after
@@ -44,16 +69,18 @@ cargo test                       # the Git backend, the themes and the UI, headl
 ```
 
 The tests make their repositories in temporary folders with the machine's
-own `git`.
+own `git`. Two of them reach for a host on this machine that does not
+answer (`127.0.0.1:9`, over HTTPS and SSH) to check that a clone fails in
+Git's words instead of waiting; none needs the network.
 
 ## How it is built
 
 | Module | Holds |
 | --- | --- |
-| `src/git.rs`, `src/git/` | The backend: running `git` and reading it back. Status, staging, discarding, committing, diffs, the log, branches, the remote. No UI. |
-| `src/store.rs` | The app's state as signals, and everything the user can do. Each action runs its `git` off the UI thread, one at a time in the order asked. |
-| `src/shell.rs`, `src/shell/` | The window: the app bar, the sidebar (Changes, History), the content (the diff, the commit), the entry form, the panels. |
-| `src/ui.rs`, `src/ui/` | The shared 618 controls: field, button, strip, tooltip, menu, panel, dropdown, check mark, icons, the scroll bar. |
+| `src/git.rs`, `src/git/` | The backend: running `git` and reading it back. Status, staging (`status`), diffs and the patches that stage a part of one (`diff`), the log, amending and undoing (`log`), branches and merges (`branch`), stashes (`stash`), cloning, `init` and remotes (`setup`). No UI. |
+| `src/store.rs` | The app's state as signals, and everything the user can do. Each action runs its `git` off the UI thread, one at a time in the order asked; the controls wait until the repository has been read again after it. |
+| `src/shell.rs`, `src/shell/` | The window: the app bar, the sidebar (Changes, History, Stashes), the content (the diff, the commit), the entry form, the panels (Branches, Remote, Settings). |
+| `src/ui.rs`, `src/ui/` | The shared 618 controls: field, button, strip, progress strip, tooltip, menu, panel, dropdown, choice cell, check mark, icons, the scroll bar, and the scrolling of long lists (`row_scroll`). |
 | `src/theme.rs`, `src/theme/` | The color roles and the theme loader. |
 | `themes/*.json` | One file per theme: a color for every role. |
 | `assets/fonts/ibm-plex-mono/` | IBM Plex Mono, Regular to Bold (SIL OFL 1.1, `OFL.txt`). |
@@ -71,6 +98,16 @@ that matter most when changing this app:
   own, and no gap to its neighbour. The row draws the line.
 - A message is a strip in the stack; what cannot be undone asks again in
   place. No dialogs, no toasts.
+- A long list (the changes, the history, a commit's files, a diff) is a
+  virtual list of rows all one height whose offset the app drives
+  (`ui::RowScroll`): the wheel, the scroll keys while the pointer is over
+  it, and its own bar. It never scrolls natively, so its rows are never
+  blank.
+- A scroll bar is a block too: 6 points along the edge of what it scrolls,
+  on the surface with its line, the thumb a square block as wide as it. It
+  shows while its view scrolls or the pointer is on it, and fades half a
+  second after. (The style doc's bar is 3 points with no track; this app's
+  is the blockier one, on every list and scroll view alike.)
 - Every `nsh_base` part is wrapped once in `src/ui/`; none is used as it
   comes.
 

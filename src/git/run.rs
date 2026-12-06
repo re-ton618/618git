@@ -1,9 +1,15 @@
 //! Running `git` and reading what it wrote.
 
 use std::{
-    io::Write,
+    io::{Read, Write},
     path::Path,
     process::{Command, Stdio},
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        mpsc,
+    },
+    thread,
+    time::Duration,
 };
 
 use super::{Error, Result};
@@ -21,9 +27,15 @@ pub(super) struct Output {
 /// credential helper with a window of its own still shows it.
 fn command(dir: &Path, args: &[&str]) -> Command {
     let mut command = Command::new("git");
+    command.current_dir(dir);
+    // `git stash` finds the untracked files to take by a pathspec of its
+    // own with magic in it (`:/`), which read literally matches nothing:
+    // it would leave them behind. It is given no paths by the app.
+    if args.first() != Some(&"stash") {
+        command.arg("--literal-pathspecs");
+    }
     command
-        .current_dir(dir)
-        .args(["--literal-pathspecs", "-c", "core.quotepath=false"])
+        .args(["-c", "core.quotepath=false"])
         .args(["-c", "color.ui=never"])
         .args(args)
         .env("GIT_TERMINAL_PROMPT", "0")
@@ -61,20 +73,116 @@ pub(super) fn run(dir: &Path, args: &[&str], input: Option<&[u8]>) -> Result<Out
             Error::new(format!("Git did not start: {error}."))
         }
     })?;
-    if let (Some(input), Some(mut stdin)) = (input, child.stdin.take()) {
-        // What is written is a commit message: far below a pipe's buffer,
-        // so it never waits on a child that is not reading yet.
-        stdin
-            .write_all(input)
-            .map_err(|error| Error::new(format!("Git took no input: {error}.")))?;
-    }
-    let output = child
-        .wait_with_output()
-        .map_err(|error| Error::new(format!("Git did not finish: {error}.")))?;
-    Ok(Output {
+    let stdin = child.stdin.take();
+    // The input is written beside the reading of what Git writes, not
+    // before it. A large one (a patch) does not fit a pipe: written first,
+    // it would wait for a Git that has stopped reading because its own
+    // output's pipe is full, and each would wait for the other for good.
+    let (output, written) = thread::scope(|scope| {
+        let writer = input.zip(stdin).map(|(input, mut stdin)| {
+            // Dropping `stdin` at the end of the write is what tells Git
+            // the input is over.
+            scope.spawn(move || stdin.write_all(input))
+        });
+        let output = child.wait_with_output();
+        (output, writer.map(thread::ScopedJoinHandle::join))
+    });
+    let output = output.map_err(|error| Error::new(format!("Git did not finish: {error}.")))?;
+    let output = Output {
         stdout: output.stdout,
         stderr: String::from_utf8_lossy(&output.stderr).into_owned(),
         code: output.status.code().unwrap_or(-1),
+    };
+    // A Git that failed says why itself; that it also stopped reading is
+    // only how it failed.
+    if output.code == 0
+        && let Some(Ok(Err(error))) = written
+    {
+        return Err(Error::new(format!("Git took no input: {error}.")));
+    }
+    Ok(output)
+}
+
+/// How often a streamed `git` is looked at for whether to stop it.
+const STOP_CHECK: Duration = Duration::from_millis(50);
+
+/// Runs `git args` in `dir` and hands each line it writes to its standard
+/// error to `said` as it comes, not once it exits: a long transfer reports
+/// its progress there (`--progress`), each report ending in a carriage
+/// return that takes the next one back to the line's start. Setting `stop`
+/// kills it. What it wrote is also given back whole, to say why it failed.
+pub(super) fn stream(
+    dir: &Path,
+    args: &[&str],
+    stop: &AtomicBool,
+    mut said: impl FnMut(&str),
+) -> Result<Output> {
+    let mut command = command(dir, args);
+    command.stdin(Stdio::null()).stdout(Stdio::null());
+    let mut child = command.spawn().map_err(|error| {
+        if error.kind() == std::io::ErrorKind::NotFound {
+            Error::new("Git is not installed, or is not on PATH.")
+        } else {
+            Error::new(format!("Git did not start: {error}."))
+        }
+    })?;
+    let mut errors = child.stderr.take();
+    let (lines, heard) = mpsc::channel::<String>();
+    // Read on a thread of its own, so that the wait for a line can end
+    // when `stop` is set though Git says nothing.
+    let reader = thread::spawn(move || {
+        let Some(errors) = errors.as_mut() else {
+            return;
+        };
+        let (mut line, mut buffer) = (Vec::new(), [0_u8; 4096]);
+        loop {
+            let read = match errors.read(&mut buffer) {
+                Ok(0) | Err(_) => break,
+                Ok(read) => read,
+            };
+            for &byte in &buffer[..read] {
+                if byte == b'\r' || byte == b'\n' {
+                    if !line.is_empty() {
+                        let text = String::from_utf8_lossy(&line).into_owned();
+                        if lines.send(text).is_err() {
+                            return;
+                        }
+                        line.clear();
+                    }
+                } else {
+                    line.push(byte);
+                }
+            }
+        }
+        if !line.is_empty() {
+            drop(lines.send(String::from_utf8_lossy(&line).into_owned()));
+        }
+    });
+    let mut stderr = String::new();
+    let mut stopped = false;
+    loop {
+        match heard.recv_timeout(STOP_CHECK) {
+            Ok(line) => {
+                said(&line);
+                stderr.push_str(&line);
+                stderr.push('\n');
+            }
+            Err(mpsc::RecvTimeoutError::Timeout) => {}
+            Err(mpsc::RecvTimeoutError::Disconnected) => break,
+        }
+        if !stopped && stop.load(Ordering::Relaxed) {
+            stopped = true;
+            drop(child.kill());
+        }
+    }
+    drop(reader.join());
+    let status = child
+        .wait()
+        .map_err(|error| Error::new(format!("Git did not finish: {error}.")))?;
+    Ok(Output {
+        stdout: Vec::new(),
+        stderr,
+        code: status.code().unwrap_or(-1),
     })
 }
 

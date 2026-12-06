@@ -1,7 +1,12 @@
 //! The backend against real repositories, made in temporary folders with
 //! the machine's own `git`.
 
-use std::{fs, path::Path, process::Command};
+use std::{
+    fs,
+    io::Write,
+    path::Path,
+    process::{Command, Stdio},
+};
 
 use tempfile::TempDir;
 
@@ -43,7 +48,7 @@ pub(crate) fn seeded() -> (TempDir, Repo) {
         "fn main() {\n    println!(\"one\");\n}\n",
     );
     repo.stage_all().unwrap();
-    repo.commit("Initial commit", "").unwrap();
+    repo.commit("Initial commit", "", None).unwrap();
     (dir, repo)
 }
 
@@ -51,6 +56,44 @@ pub(crate) fn write(repo: &Repo, path: &str, contents: &str) {
     let on_disk = repo.absolute(path);
     fs::create_dir_all(on_disk.parent().unwrap()).unwrap();
     fs::write(on_disk, contents).unwrap();
+}
+
+/// `count` more commits on `main` (`Commit 1` to `Commit <count>`), each
+/// rewriting `log.txt`, made in one go by `git fast-import`: a history long
+/// enough to page, in the time a few commits take.
+pub(crate) fn many_commits(repo: &Repo, count: usize) {
+    let mut stream = String::new();
+    for round in 1..=count {
+        let (message, contents) = (format!("Commit {round}"), format!("round {round}\n"));
+        stream.push_str("commit refs/heads/main\n");
+        stream.push_str(&format!(
+            "committer Test <test@example.com> {} +0000\n",
+            1_700_000_000 + round
+        ));
+        stream.push_str(&format!("data {}\n{message}\n", message.len()));
+        if round == 1 {
+            stream.push_str("from refs/heads/main^0\n");
+        }
+        stream.push_str(&format!(
+            "M 100644 inline log.txt\ndata {}\n{contents}\n",
+            contents.len()
+        ));
+    }
+    let mut import = Command::new("git")
+        .current_dir(repo.root())
+        .args(["fast-import", "--quiet"])
+        .stdin(Stdio::piped())
+        .spawn()
+        .expect("git runs");
+    import
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(stream.as_bytes())
+        .unwrap();
+    assert!(import.wait().unwrap().success());
+    // The branch moved under the working tree: bring the files along.
+    git(repo.root(), &["reset", "--quiet", "--hard"]);
 }
 
 fn kinds(status: &Status) -> Vec<(&str, ChangeKind, Staged)> {
@@ -101,8 +144,12 @@ fn a_new_repository_stages_and_commits_its_first_files() {
             ("dir/b.txt", ChangeKind::Untracked, Staged::None),
         ]
     );
-    let diff = repo.diff_change(&status.files[0], false).unwrap();
+    let diff = repo
+        .diff_change(&status.files[0], Side::Unstaged, false)
+        .unwrap();
     assert_eq!((diff.added, diff.removed), (1, 0));
+    // A file Git does not track yet is staged whole.
+    assert_eq!(diff.side, None);
 
     repo.stage(&status.files[0]).unwrap();
     let status = repo.status().unwrap();
@@ -114,7 +161,7 @@ fn a_new_repository_stages_and_commits_its_first_files() {
 
     repo.stage_all().unwrap();
     assert_eq!(repo.status().unwrap().staged_count(), 2);
-    repo.commit("First", "With a body.\n\nIn two paragraphs.")
+    repo.commit("First", "With a body.\n\nIn two paragraphs.", None)
         .unwrap();
 
     let status = repo.status().unwrap();
@@ -161,12 +208,13 @@ fn changes_stage_partially_and_discard() {
         ]
     );
     let main = status.file("src/main.rs").unwrap().clone();
-    let diff = repo.diff_change(&main, true).unwrap();
+    let diff = repo.diff_change(&main, Side::Unstaged, true).unwrap();
     assert_eq!((diff.added, diff.removed), (1, 1));
     assert_eq!(diff.lines[0].kind, LineKind::Hunk);
+    assert_eq!(diff.side, Some(Side::Unstaged));
 
-    // Staged, then changed again: part of the change is in the index, and
-    // the diff still shows all of it.
+    // Staged, then changed again: part of the change is in the index. Each
+    // side shows its own part.
     repo.stage(&main).unwrap();
     write(
         &repo,
@@ -176,8 +224,19 @@ fn changes_stage_partially_and_discard() {
     let status = repo.status().unwrap();
     let main = status.file("src/main.rs").unwrap().clone();
     assert_eq!(main.staged, Staged::Partial);
-    let diff = repo.diff_change(&main, true).unwrap();
-    assert!(diff.lines.iter().any(|line| line.text.contains("three")));
+    let said = |side: Side, word: &str| {
+        let diff = repo.diff_change(&main, side, true).unwrap();
+        assert_eq!(diff.side, Some(side));
+        let has = |kind: LineKind| {
+            let mut lines = diff.lines.iter();
+            lines.any(|line| line.kind == kind && line.text.contains(word))
+        };
+        (has(LineKind::Removed), has(LineKind::Added))
+    };
+    assert_eq!(said(Side::Staged, "one"), (true, false));
+    assert_eq!(said(Side::Staged, "two"), (false, true));
+    assert_eq!(said(Side::Unstaged, "two"), (true, false));
+    assert_eq!(said(Side::Unstaged, "three"), (false, true));
     repo.unstage(&main, true).unwrap();
     assert_eq!(repo.status().unwrap().staged_count(), 0);
 
@@ -214,7 +273,7 @@ fn a_staged_rename_shows_both_paths_and_discards_whole() {
     );
     assert_eq!(status.files[0].orig_path.as_deref(), Some("README.md"));
 
-    repo.commit("Rename the guide", "").unwrap();
+    repo.commit("Rename the guide", "", None).unwrap();
     let log = repo.log(0, PAGE).unwrap();
     let detail = repo.commit_detail(&log[0]).unwrap();
     assert_eq!(detail.files.len(), 1);
@@ -233,10 +292,10 @@ fn a_staged_rename_shows_both_paths_and_discards_whole() {
 fn a_commit_needs_a_summary_and_something_staged() {
     let (_dir, repo) = seeded();
     assert_eq!(
-        repo.commit("  ", "").unwrap_err().to_string(),
+        repo.commit("  ", "", None).unwrap_err().to_string(),
         "A commit needs a summary."
     );
-    assert!(repo.commit("Nothing", "").is_err());
+    assert!(repo.commit("Nothing", "", None).is_err());
     assert_eq!(repo.log(0, PAGE).unwrap().len(), 1);
 }
 
@@ -246,7 +305,7 @@ fn the_history_pages_and_a_commit_shows_what_it_changed() {
     for round in 0..5 {
         write(&repo, "src/main.rs", &format!("fn main() {{ {round} }}\n"));
         repo.stage_all().unwrap();
-        repo.commit(&format!("Round {round}"), "").unwrap();
+        repo.commit(&format!("Round {round}"), "", None).unwrap();
     }
     let all = repo.log(0, PAGE).unwrap();
     assert_eq!(all.len(), 6);
@@ -319,7 +378,7 @@ fn a_branch_publishes_pushes_and_pulls_through_its_remote() {
 
     write(&repo, "README.md", "# Demo\n\nMore.\n");
     repo.stage_all().unwrap();
-    repo.commit("Say more", "").unwrap();
+    repo.commit("Say more", "", None).unwrap();
     assert_eq!(repo.status().unwrap().ahead, 1);
     repo.push().unwrap();
     assert_eq!(repo.status().unwrap().ahead, 0);
@@ -330,7 +389,7 @@ fn a_branch_publishes_pushes_and_pulls_through_its_remote() {
     let theirs = init(other.path());
     write(&theirs, "theirs.txt", "hello\n");
     theirs.stage_all().unwrap();
-    theirs.commit("Theirs", "").unwrap();
+    theirs.commit("Theirs", "", None).unwrap();
     theirs.push().unwrap();
 
     repo.fetch().unwrap();

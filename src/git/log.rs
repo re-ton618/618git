@@ -1,7 +1,7 @@
 //! The history: the commits behind what is checked out, and what one of
 //! them changed.
 
-use super::{ChangeKind, Repo, Result, run};
+use super::{ChangeKind, Error, Repo, Result, run};
 
 /// How many commits the history asks for at a time.
 pub(crate) const PAGE: usize = 300;
@@ -73,6 +73,9 @@ pub(crate) struct CommitFile {
     /// Where a renamed file was.
     pub orig_path: Option<String>,
     pub kind: ChangeKind,
+    /// The commit whose change it is, where that is not the one opened: a
+    /// stash keeps the files Git did not track in a commit of their own.
+    pub held_by: Option<String>,
 }
 
 /// A commit opened: the rest of its message and the files it changed.
@@ -82,6 +85,38 @@ pub(crate) struct CommitDetail {
     /// Its message after the summary.
     pub body: String,
     pub files: Vec<CommitFile>,
+}
+
+/// The commit that is checked out: the one a new commit goes on, and the
+/// one amending and undoing rewrite.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct LastCommit {
+    pub id: String,
+    /// The first line of its message, and the rest.
+    pub summary: String,
+    pub description: String,
+    /// When it was authored, in seconds since the Unix epoch.
+    pub time: i64,
+    /// How many commits it follows: none for the first commit of a
+    /// history, two or more for a merge.
+    pub parents: usize,
+    /// A remote's branch has it, as far as the last fetch knows: rewriting
+    /// it here would leave the two histories apart.
+    pub pushed: bool,
+}
+
+impl LastCommit {
+    /// Why it is not to be amended or undone, where it is not: both rewrite
+    /// it, and the app never forces a push nor takes a merge apart.
+    pub(crate) fn fixed(&self) -> Option<&'static str> {
+        if self.parents > 1 {
+            Some("merge commit")
+        } else if self.pushed {
+            Some("already pushed")
+        } else {
+            None
+        }
+    }
 }
 
 /// `git diff-tree --name-status -z` read back: a status, then its path, a
@@ -98,12 +133,14 @@ fn parse_files(output: &str) -> Vec<CommitFile> {
                 path: now.to_owned(),
                 orig_path: (letter == 'R').then(|| path.to_owned()),
                 kind,
+                held_by: None,
             }
         } else {
             CommitFile {
                 path: path.to_owned(),
                 orig_path: None,
                 kind,
+                held_by: None,
             }
         };
         files.push(file);
@@ -132,6 +169,89 @@ impl Repo {
         }
         let text = String::from_utf8_lossy(&output.stdout);
         Ok(text.split('\0').filter_map(Commit::parse).collect())
+    }
+
+    /// The commit `id` names.
+    pub(crate) fn commit_named(&self, id: &str) -> Result<Commit> {
+        let output = run::text(self.root(), &["log", "-1", "-z", FORMAT, DATE, id, "--"])?;
+        Commit::parse(output.trim_end_matches('\0'))
+            .ok_or_else(|| Error::new(format!("There is no commit {id}.")))
+    }
+
+    /// The commit that is checked out, or `None` on a branch with no commit
+    /// yet.
+    pub(crate) fn last_commit(&self) -> Result<Option<LastCommit>> {
+        let output = run::run(
+            self.root(),
+            &["log", "-1", "--format=%H%x1f%P%x1f%at%x1f%B"],
+            None,
+        )?;
+        if output.code != 0 {
+            let unborn = output.stderr.contains("does not have any commits yet");
+            return if unborn {
+                Ok(None)
+            } else {
+                Err(run::failure(&output))
+            };
+        }
+        let text = String::from_utf8_lossy(&output.stdout);
+        let mut fields = text.splitn(4, FIELD);
+        let (Some(id), Some(parents), Some(time), Some(message)) =
+            (fields.next(), fields.next(), fields.next(), fields.next())
+        else {
+            return Ok(None);
+        };
+        let message = message.trim();
+        let (summary, description) = message.split_once('\n').unwrap_or((message, ""));
+        // Any remote's branch that holds it: the upstream's, or the one the
+        // branch was made from.
+        let on_remote = run::text(
+            self.root(),
+            &[
+                "for-each-ref",
+                "--count=1",
+                "--contains",
+                id,
+                "--format=%(refname)",
+                "refs/remotes",
+            ],
+        )?;
+        Ok(Some(LastCommit {
+            id: id.to_owned(),
+            summary: summary.trim().to_owned(),
+            description: description.trim().to_owned(),
+            time: time.parse().unwrap_or(0),
+            parents: parents.split(' ').filter(|id| !id.is_empty()).count(),
+            pushed: !on_remote.trim().is_empty(),
+        }))
+    }
+
+    /// Takes `last`, the commit checked out, back: the branch is where it
+    /// was before it, and what it changed is staged again. The working tree
+    /// is not touched. Refused when the branch has moved since `last` was
+    /// read, and for a commit that is not to be rewritten
+    /// ([`LastCommit::fixed`]).
+    pub(crate) fn undo_commit(&self, last: &LastCommit) -> Result<()> {
+        if let Some(why) = last.fixed() {
+            return Err(Error::new(format!(
+                "This commit is not undone here: {why}."
+            )));
+        }
+        let head = run::text(self.root(), &["rev-parse", "--verify", "HEAD"])?;
+        if head.trim() != last.id {
+            return Err(Error::new(
+                "The branch has moved since: there is another commit to undo now.",
+            ));
+        }
+        if last.parents > 0 {
+            return run::git(self.root(), &["reset", "--quiet", "--soft", "HEAD~1"]).map(drop);
+        }
+        // The first commit has none before it to go back to: its branch is
+        // taken away instead, which leaves it as it was before the commit,
+        // with everything still staged.
+        let branch = run::text(self.root(), &["symbolic-ref", "--quiet", "HEAD"])
+            .map_err(|_| Error::new("The first commit of a history is only undone on a branch."))?;
+        run::git(self.root(), &["update-ref", "-d", branch.trim(), &last.id]).map(drop)
     }
 
     /// The rest of `commit`'s message and the files it changed, against its

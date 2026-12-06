@@ -4,7 +4,8 @@
 //!
 //! From the left: the wordmark, the repository (its menu lists the ones
 //! opened before), the branch (its panel lists the others), the sync cell
-//! (fetch, pull, push or publish, whichever is next), the spacer that drags
+//! (fetch, pull, push or publish, whichever is next; adding a remote while
+//! there is none), the spacer that drags
 //! the window, Settings, and the window's own buttons. Leading cells own
 //! their left edge and the last of them its right; trailing cells own their
 //! left.
@@ -16,7 +17,7 @@ use nsh_core::{
     prelude::*,
 };
 
-use super::{branches, settings};
+use super::{branches, remote, settings};
 use crate::{
     git::name_of,
     store::{Store, Sync},
@@ -53,8 +54,16 @@ pub(super) fn bar(store: Store, own_chrome: bool) -> impl IntoElement {
     let has_repo = computed(move || store.repo.with(|repo| repo.is_some()));
     let settings_open = signal(false);
     let branches_open = signal(false);
+    let remote_open = signal(false);
     let bar_ref = element_ref();
     let branch_ref = element_ref();
+    let sync_ref = element_ref();
+    // The panel that adds a remote goes when there is one to talk to.
+    effect(move || {
+        if store.remotes.with(|remotes| !remotes.is_empty()) {
+            remote_open.set(false);
+        }
+    });
 
     let wordmark = dynamic(move || {
         let compact = compact.get();
@@ -111,7 +120,7 @@ pub(super) fn bar(store: Store, own_chrome: bool) -> impl IntoElement {
         .flex_row()
         .style_when(move || !has_repo.get(), |style| style.hidden())
         .child(branch)
-        .child(sync_cell(store, compact));
+        .child(sync_cell(store, compact, remote_open).element_ref(&sync_ref));
 
     let settings = dynamic(move || {
         let width = icon_cell_width(compact.get());
@@ -168,6 +177,10 @@ pub(super) fn bar(store: Store, own_chrome: bool) -> impl IntoElement {
             branches_open
                 .get()
                 .then(|| branches::panel(store, &branch_ref, move || branches_open.set(false)))
+        }))
+        .child(dynamic(move || {
+            (remote_open.get() && has_repo.get())
+                .then(|| remote::panel(store, &sync_ref, move || remote_open.set(false)))
         }))
         .child(dynamic(move || {
             settings_open
@@ -296,6 +309,8 @@ fn repository_cell(store: Store, compact: Memo<bool>) -> impl IntoElement {
             ui::group_start(row)
         }
     });
+    // Cloning is the entry form's: it shows once no repository is open.
+    let clone = ui::menu_row("Clone repository…", move || store.show_clone());
     let of_open = when(has_repo, move || {
         [
             ui::menu_row("Show in file manager", move || {
@@ -315,6 +330,7 @@ fn repository_cell(store: Store, compact: Memo<bool>) -> impl IntoElement {
         })
         .child(recent)
         .child(open_another)
+        .child(clone)
         .child(of_open)
 }
 
@@ -322,9 +338,12 @@ fn repository_cell(store: Store, compact: Memo<bool>) -> impl IntoElement {
 /// closer, with how many commits it moves. The step that has something to
 /// move reads in the accent; while it runs, the cell says so and waits. In
 /// a compact bar it is its icon and its count, the rest in its tooltip.
-fn sync_cell(store: Store, compact: Memo<bool>) -> View {
+/// While the repository has no remote, the step is to add one: the cell
+/// opens the panel that does (`remote_open`), and reads in the accent while
+/// it is open.
+fn sync_cell(store: Store, compact: Memo<bool>, remote_open: Signal<bool>) -> View {
     let sync = computed(move || store.sync());
-    let waiting = move || store.busy.get().is_some() || sync.get() == Sync::NoRemote;
+    let waiting = move || store.waiting();
     // The remote the step talks to: the upstream's, else the first one.
     let remote = move || {
         store
@@ -334,7 +353,7 @@ fn sync_cell(store: Store, compact: Memo<bool>) -> View {
             .unwrap_or_default()
     };
     let says = move || match sync.get() {
-        Sync::NoRemote => "No remote".to_owned(),
+        Sync::NoRemote => "Add remote".to_owned(),
         Sync::Publish { .. } => "Publish branch".to_owned(),
         Sync::Pull(_) => format!("Pull {}", remote()),
         Sync::Push(_) => format!("Push {}", remote()),
@@ -344,7 +363,11 @@ fn sync_cell(store: Store, compact: Memo<bool>) -> View {
         Sync::Pull(count) | Sync::Push(count) => count.to_string(),
         Sync::NoRemote | Sync::Publish { .. } | Sync::Fetch => String::new(),
     };
-    let moves = move || !matches!(sync.get(), Sync::NoRemote | Sync::Fetch);
+    let moves = move || match sync.get() {
+        Sync::NoRemote => remote_open.get(),
+        Sync::Fetch => false,
+        Sync::Publish { .. } | Sync::Pull(_) | Sync::Push(_) => true,
+    };
     let color = move |rest: Role| {
         move || {
             if moves() {
@@ -362,6 +385,13 @@ fn sync_cell(store: Store, compact: Memo<bool>) -> View {
         }
         .view(ui::ICON_SIZE)
     });
+    let press = move || {
+        if sync.get_untracked() == Sync::NoRemote {
+            remote_open.update(|open| *open = !*open);
+        } else {
+            store.run_sync();
+        }
+    };
     view()
         .h_full()
         .flex_none()
@@ -379,7 +409,8 @@ fn sync_cell(store: Store, compact: Memo<bool>) -> View {
         .disabled(waiting)
         .accessibility_state(move || AccessibilityState {
             disabled: waiting(),
-            busy: store.busy.get().is_some(),
+            busy: store.waiting(),
+            expanded: (sync.get() == Sync::NoRemote).then(|| remote_open.get()),
             ..Default::default()
         })
         .transition_colors()
@@ -390,7 +421,7 @@ fn sync_cell(store: Store, compact: Memo<bool>) -> View {
         .tooltip(ui::hint(move || {
             format!("{} {}", says(), count()).trim().to_owned()
         }))
-        .on_press(move || store.run_sync())
+        .on_press(press)
         .child(icon)
         .child(
             text(says)

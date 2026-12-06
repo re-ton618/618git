@@ -6,12 +6,12 @@
 //! │ 618GIT  │ ▢ repository │ ⑂ branch │ ↓ Pull  2  │  (spacer)   │ ⚙ │ ─ │ □ │ × │  40, SURFACE
 //! └─────────┴──────────────┴──────────┴────────────┴─────────────┴───┴───┴───┴───┘
 //!   8
-//! ┌─────────┬─────────┬───┬───┐  ┌──────────────────────────────────┬─────┬─────┐
-//! │ Changes │ History │   │ ↻ │  │ src/main.rs                      │ +12 │ −3  │  32, SURFACE
-//! ├─────────┴─────────┴───┴───┤  ├──────────────────────────────────┴─────┴─────┤
-//! │ the changed files         │8 │ the diff of the selected file                │
-//! │ … the commit form         │  │                                              │
-//! └───────────────────────────┘  └──────────────────────────────────────────────┘
+//! ┌─────────┬─────────┬─────────┬───┐  ┌────────────────────────────┬─────┬─────┐
+//! │ Changes │ History │ Stashes │ ↻ │  │ src/main.rs                │ +12 │ −3  │  32, SURFACE
+//! ├─────────┴─────────┴─────────┴───┤  ├────────────────────────────┴─────┴─────┤
+//! │ the changed files               │8 │ the diff of the selected file          │
+//! │ … the commit form               │  │                                        │
+//! └─────────────────────────────────┘  └────────────────────────────────────────┘
 //! ```
 
 mod app_bar;
@@ -21,8 +21,10 @@ mod content;
 mod diff;
 mod history;
 mod parts;
+mod remote;
 mod settings;
 mod sidebar;
+mod stashes;
 #[cfg(test)]
 mod tests;
 mod welcome;
@@ -83,6 +85,7 @@ pub(crate) fn shell() -> impl IntoElement {
     on_key("mod+o", move |_| store.choose_folder());
     on_key("mod+1", move |_| store.show(Tab::Changes));
     on_key("mod+2", move |_| store.show(Tab::History));
+    on_key("mod+3", move |_| store.show(Tab::Stashes));
     on_key("mod+enter", move |_| store.commit());
 
     // Each repository gets a workspace of its own: opening another starts

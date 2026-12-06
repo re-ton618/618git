@@ -15,6 +15,10 @@ pub(crate) enum Icon {
     Up,
     /// Pull.
     Down,
+    /// Merge a branch into the one checked out.
+    Merge,
+    /// Rename.
+    Rename,
     Minimize,
     Maximize,
     /// Back from maximized.
@@ -37,6 +41,10 @@ impl Icon {
             }
             Self::Up => r#"<path d="m5 12 7-7 7 7"/><path d="M12 19V5"/>"#,
             Self::Down => r#"<path d="M12 5v14"/><path d="m19 12-7 7-7-7"/>"#,
+            Self::Merge => {
+                r#"<circle cx="18" cy="18" r="3"/><circle cx="6" cy="6" r="3"/><path d="M6 21V9a9 9 0 0 0 9 9"/>"#
+            }
+            Self::Rename => r#"<path d="M12 20h9"/><path d="M16.5 3.5l4 4L8 20H4v-4z"/>"#,
             Self::Minimize => r#"<path d="M5 12h14"/>"#,
             Self::Maximize => r#"<rect x="5" y="5" width="14" height="14"/>"#,
             Self::Restore => r#"<path d="M5 9h10v10H5z"/><path d="M9 9V5h10v10h-4"/>"#,

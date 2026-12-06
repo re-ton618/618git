@@ -349,8 +349,16 @@ impl Repo {
     }
 
     /// Commits the index with `summary` as the message's first line and
-    /// `description`, when it has any, as its body.
-    pub(crate) fn commit(&self, summary: &str, description: &str) -> Result<()> {
+    /// `description`, when it has any, as its body. `amend`: the commit
+    /// takes the place of the last one, whose id this is, with what that
+    /// one held and what is staged now. Refused when the last commit is
+    /// another one by now.
+    pub(crate) fn commit(
+        &self,
+        summary: &str,
+        description: &str,
+        amend: Option<&str>,
+    ) -> Result<()> {
         let summary = summary.trim();
         if summary.is_empty() {
             return Err(Error::new("A commit needs a summary."));
@@ -361,11 +369,17 @@ impl Repo {
         } else {
             format!("{summary}\n\n{description}\n")
         };
-        let output = run::run(
-            self.root(),
-            &["commit", "--quiet", "--file=-"],
-            Some(message.as_bytes()),
-        )?;
+        let mut args = vec!["commit", "--quiet", "--file=-"];
+        if let Some(last) = amend {
+            let head = run::text(self.root(), &["rev-parse", "--verify", "HEAD"])?;
+            if head.trim() != last {
+                return Err(Error::new(
+                    "The branch has moved since: there is another commit to amend now.",
+                ));
+            }
+            args.push("--amend");
+        }
+        let output = run::run(self.root(), &args, Some(message.as_bytes()))?;
         if output.code == 0 {
             Ok(())
         } else {

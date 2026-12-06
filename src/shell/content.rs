@@ -1,7 +1,8 @@
 //! The content: the region beside the sidebar, which shows what is picked
 //! there. For the Changes tab, the diff of the selected file. For the
 //! History tab, the opened commit: what it says, the files it changed, and
-//! the diff of the one picked among them.
+//! the diff of the one picked among them. For the Stashes tab, the opened
+//! stash, which is a commit and shows as one.
 
 use std::rc::Rc;
 
@@ -10,10 +11,10 @@ use nsh_core::prelude::*;
 use super::{diff, parts};
 use crate::{
     format,
-    git::{CommitDetail, CommitFile},
+    git::{CommitDetail, CommitFile, Side},
     store::{DiffState, Store, Tab},
     theme,
-    ui::{self, Voice},
+    ui::{self, RowScroll, Tone, Voice},
 };
 
 /// A commit's header: 132 and its line, padded 16 across and 14 down.
@@ -37,6 +38,9 @@ const NARROW_BELOW: f32 = 1000.0;
 const FILES_HEIGHT_NARROW: Points = px(146.0);
 /// A file's line: 28 and its line.
 const LINE: Points = px(29.0);
+/// A cell of the choice between a file's two changes: both as wide as the
+/// longer name written out.
+const SIDE_WIDTH: Points = px(76.0);
 
 pub(super) fn content(store: Store) -> View {
     let hidden_unless = move |tab: Tab| move || store.tab.get() != tab;
@@ -45,7 +49,14 @@ pub(super) fn content(store: Store) -> View {
         .flex_1()
         .min_w(px(0.0))
         .child(changes(store).style_when(hidden_unless(Tab::Changes), |style| style.hidden()))
-        .child(history(store).style_when(hidden_unless(Tab::History), |style| style.hidden()))
+        .child(
+            opened(store, Shown::commit(store))
+                .style_when(hidden_unless(Tab::History), |style| style.hidden()),
+        )
+        .child(
+            opened(store, Shown::stash(store))
+                .style_when(hidden_unless(Tab::Stashes), |style| style.hidden()),
+        )
 }
 
 /// The lines a diff adds and takes out, as the header's trailing figures.
@@ -101,30 +112,170 @@ fn changes(store: Store) -> View {
         .child(
             parts::header()
                 .child(parts::header_title(title))
-                .children(figures(state)),
+                .child(picked_cells(store))
+                .child(side_cells(store))
+                // The picked lines' cells take the figures' room.
+                .child(
+                    view()
+                        .h_full()
+                        .flex_none()
+                        .flex_row()
+                        .style_when(
+                            move || store.picked.with(|picked| !picked.is_empty()),
+                            |style| style.hidden(),
+                        )
+                        .children(figures(state)),
+                ),
         )
         .child(diff::pane(
             state,
-            move || store.selected.get(),
+            // A file's two changes are two diffs: each starts at its top.
+            move || {
+                store
+                    .selected
+                    .get()
+                    .map(|path| format!("{:?} {path}", store.shown_side()))
+            },
             "Select a changed file to see what changed in it.",
+            Some(store),
         ))
 }
 
-/// The History tab's content: the opened commit.
-fn history(store: Store) -> View {
-    let state = move || store.commit_diff.get();
+/// The cells that show while lines of the diff are picked: the one that
+/// stages them (or unstages them, where the staged change shows), and the
+/// `×` that lets go of them.
+fn picked_cells(store: Store) -> View {
+    let count = computed(move || store.picked.with(|picked| picked.len()));
+    let says = move || {
+        let does = match store.diff.get() {
+            DiffState::Ready(diff) if diff.side == Some(Side::Staged) => "Unstage",
+            _ => "Stage",
+        };
+        format!("{does} {}", format::counted(count.get(), "line"))
+    };
+    view()
+        .h_full()
+        .flex_none()
+        .flex_row()
+        .style_when(move || count.get() == 0, |style| style.hidden())
+        .child(
+            ui::button(says, Tone::Accent)
+                .flex_none()
+                .border_l_1()
+                .border_color(theme::BORDER)
+                .hover(|style| style.bg(theme::BACKGROUND))
+                .test_id("apply-picked")
+                .on_press(move || store.apply_picked()),
+        )
+        .child(
+            view()
+                .h_full()
+                .w(ui::HEADER_HEIGHT)
+                .flex_none()
+                .flex()
+                .items_center()
+                .justify_center()
+                .border_l_1()
+                .border_color(theme::BORDER)
+                .text_color(theme::TEXT_FAINT)
+                .role(AccessibilityRole::Button)
+                .label("Let go of the picked lines")
+                .test_id("unpick")
+                .transition_colors()
+                .hover(|style| style.bg(theme::BACKGROUND).text_color(theme::TEXT))
+                .active(|style| style.bg(theme::BORDER))
+                .focus_visible(|style| style.outline(ui::EDGE).outline_color(theme::ACCENT))
+                .tooltip(ui::hint(|| "Let go of the picked lines".to_owned()))
+                .on_press(move || store.unpick())
+                .child(text("×")),
+        )
+}
+
+/// The choice between a file's two changes, which shows while it has both:
+/// what is not staged yet, and what is.
+fn side_cells(store: Store) -> View {
+    let cell = |side: Side, says: &'static str, id: &'static str, hint: &'static str| {
+        ui::segment(says, move || store.shown_side() == side)
+            .w(SIDE_WIDTH)
+            .flex_none()
+            .border_l_1()
+            .border_color(theme::BORDER)
+            .hover(|style| style.bg(theme::BACKGROUND))
+            .test_id(id)
+            .tooltip(ui::hint(move || hint.to_owned()))
+            .on_press(move || store.show_side(side))
+    };
+    view()
+        .h_full()
+        .flex_none()
+        .flex_row()
+        .style_when(move || !store.has_both_sides(), |style| style.hidden())
+        .child(cell(
+            Side::Unstaged,
+            "Unstaged",
+            "side-unstaged",
+            "What the file has that is not staged yet",
+        ))
+        .child(cell(
+            Side::Staged,
+            "Staged",
+            "side-staged",
+            "What of the file is staged for the next commit",
+        ))
+}
+
+/// What an opened commit's view shows, and where it keeps it: the History
+/// tab's commit, or the Stashes tab's stash.
+#[derive(Clone, Copy)]
+struct Shown {
+    detail: Signal<Option<Rc<CommitDetail>>>,
+    /// The file of it whose diff shows, and what picks another.
+    file: Signal<Option<String>>,
+    select: fn(Store, &str),
+    diff: Signal<DiffState>,
+    /// It is a stash: named so, and said so where there is none.
+    stash: bool,
+}
+
+impl Shown {
+    fn commit(store: Store) -> Self {
+        Self {
+            detail: store.detail,
+            file: store.commit_file,
+            select: |store, path| store.select_commit_file(path),
+            diff: store.commit_diff,
+            stash: false,
+        }
+    }
+
+    fn stash(store: Store) -> Self {
+        Self {
+            detail: store.stash_detail,
+            file: store.stash_file,
+            select: |store, path| store.select_stash_file(path),
+            diff: store.stash_diff,
+            stash: true,
+        }
+    }
+}
+
+/// The History tab's content, and the Stashes tab's: the opened commit.
+fn opened(store: Store, shown: Shown) -> View {
+    let state = move || shown.diff.get();
     let title = move || {
-        store.commit_file.get().unwrap_or_else(|| {
-            if store.detail.with(|detail| detail.is_some()) {
-                "Commit".to_owned()
-            } else {
-                "History".to_owned()
+        shown.file.get().unwrap_or_else(|| {
+            match (shown.stash, shown.detail.with(|detail| detail.is_some())) {
+                (false, true) => "Commit",
+                (false, false) => "History",
+                (true, true) => "Stash",
+                (true, false) => "Stashes",
             }
+            .to_owned()
         })
     };
     let narrow = computed(|| window().width.0 < NARROW_BELOW);
-    let opened = dynamic(move || {
-        let Some(detail) = store.detail.get() else {
+    let header = dynamic(move || {
+        let Some(detail) = shown.detail.get() else {
             return Vec::new();
         };
         let narrow = narrow.get();
@@ -136,16 +287,20 @@ fn history(store: Store) -> View {
                 .border_color(theme::BORDER)
                 .child(ui::strip(detail.body.clone(), Voice::Plain))
         });
-        [commit_header(&detail, narrow).into_element()]
+        [commit_header(&detail, narrow, shown.stash).into_element()]
             .into_iter()
             .chain(message.map(IntoElement::into_element))
             .collect::<Vec<_>>()
     });
     let nothing = dynamic(move || {
-        store
-            .detail
-            .with(|detail| detail.is_none())
-            .then(|| ui::strip("Select a commit to see what it changed.", Voice::Plain))
+        shown.detail.with(|detail| detail.is_none()).then(|| {
+            let said = if shown.stash {
+                "Select a stash to see what it holds."
+            } else {
+                "Select a commit to see what it changed."
+            };
+            ui::strip(said, Voice::Plain)
+        })
     });
     view()
         .flex_1()
@@ -156,7 +311,7 @@ fn history(store: Store) -> View {
                 .child(parts::header_title(title))
                 .children(figures(state)),
         )
-        .child(opened)
+        .child(header)
         .child(nothing)
         .child(dynamic(move || {
             let narrow = narrow.get();
@@ -165,14 +320,19 @@ fn history(store: Store) -> View {
                     .flex_1()
                     .min_h(px(0.0))
                     .style_when(
-                        move || store.detail.with(|detail| detail.is_none()),
+                        move || shown.detail.with(|detail| detail.is_none()),
                         |style| style.hidden(),
                     )
-                    .child(commit_files(store, narrow))
+                    .child(commit_files(store, shown, narrow))
                     .child(diff::pane(
                         state,
-                        move || store.commit_file.get(),
-                        "This commit changed no files.",
+                        move || shown.file.get(),
+                        if shown.stash {
+                            "This stash holds no files."
+                        } else {
+                            "This commit changed no files."
+                        },
+                        None,
                     ));
                 if narrow {
                     split.flex_col()
@@ -186,7 +346,7 @@ fn history(store: Store) -> View {
 /// What a commit is: a tag naming it, its summary, who made it, and its
 /// figures, each a tag over its value. A `narrow` one keeps the figures
 /// that fit.
-fn commit_header(detail: &Rc<CommitDetail>, narrow: bool) -> View {
+fn commit_header(detail: &Rc<CommitDetail>, narrow: bool, stash: bool) -> View {
     let commit = &detail.commit;
     let stat = |name: &'static str, value: String| {
         view()
@@ -239,7 +399,10 @@ fn commit_header(detail: &Rc<CommitDetail>, narrow: bool) -> View {
         .border_b_1()
         .border_color(theme::BORDER)
         .child(
-            ui::tag(if commit.parents.len() > 1 {
+            // A stash is a commit of several parents too, but no merge.
+            ui::tag(if stash {
+                "STASH"
+            } else if commit.parents.len() > 1 {
                 "MERGE COMMIT"
             } else {
                 "COMMIT"
@@ -270,24 +433,26 @@ fn commit_header(detail: &Rc<CommitDetail>, narrow: bool) -> View {
 /// The files of the opened commit: a column of lines with its right edge
 /// beside the diff, or `narrow`, a few lines with their bottom edge above
 /// it. The one whose diff shows is on the surface in the accent.
-fn commit_files(store: Store, narrow: bool) -> View {
+fn commit_files(store: Store, shown: Shown, narrow: bool) -> View {
     let files = computed(move || {
-        store
+        shown
             .detail
             .with(|detail| detail.as_ref().map(|detail| detail.files.clone()))
             .unwrap_or_default()
     });
     let count = move || files.with(|files| files.len());
-    let list = virtual_list(count, move |at| commit_file(store, files, at))
-        .estimated_item_size(LINE)
-        .flex_1()
-        .min_h(px(0.0));
-    let files = view()
+    let rows = element_ref();
+    let scroll = RowScroll::new(rows, LINE, count);
+    let list = scroll
+        .drive(virtual_list(count, move |at| {
+            commit_file(store, shown, files, at)
+        }))
+        .element_ref(&rows)
+        .estimated_item_size(LINE);
+    let files = scroll
+        .frame(view().flex_none(), list, "Scroll the commit's files")
         .test_id("commit-files")
-        .flex_none()
-        .flex_col()
-        .border_color(theme::BORDER)
-        .child(list);
+        .border_color(theme::BORDER);
     if narrow {
         files.w_full().h(FILES_HEIGHT_NARROW).border_b_1()
     } else {
@@ -296,7 +461,12 @@ fn commit_files(store: Store, narrow: bool) -> View {
 }
 
 /// A cell of the commit's files: it shows whichever file it is given.
-fn commit_file(store: Store, files: Memo<Vec<CommitFile>>, at: Position) -> impl IntoElement {
+fn commit_file(
+    store: Store,
+    shown: Shown,
+    files: Memo<Vec<CommitFile>>,
+    at: Position,
+) -> impl IntoElement {
     let file = computed(move || files.with(|files| files.get(at.index()).cloned()));
     let path = move || {
         file.with(|file| {
@@ -309,8 +479,8 @@ fn commit_file(store: Store, files: Memo<Vec<CommitFile>>, at: Position) -> impl
     let selected = move || {
         let path = path();
         !path.is_empty()
-            && store
-                .commit_file
+            && shown
+                .file
                 .with(|selected| selected.as_deref() == Some(&path))
     };
     let ask = move |about: &dyn Fn(&CommitFile)| {
@@ -335,13 +505,13 @@ fn commit_file(store: Store, files: Memo<Vec<CommitFile>>, at: Position) -> impl
         .hover(|style| style.bg(theme::SURFACE))
         .active(|style| style.bg(theme::BORDER))
         .focus_visible(|style| style.outline(ui::EDGE).outline_color(theme::ACCENT))
-        .on_press(move || ask(&|file| store.select_commit_file(&file.path)))
+        .on_press(move || ask(&|file| (shown.select)(store, &file.path)))
         .child(parts::path_cell(path, selected))
         .child(parts::kind_cell(kind));
 
     ui::subject_menu(face)
         .child(ui::menu_row("Open", move || {
-            ask(&|file| store.select_commit_file(&file.path))
+            ask(&|file| (shown.select)(store, &file.path))
         }))
         .child(ui::group_start(ui::menu_row("Copy path", move || {
             ask(&|file| drop(set_clipboard(file.path.clone())))
