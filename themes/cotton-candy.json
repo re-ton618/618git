@@ -1,0 +1,21 @@
+{
+  "name": "Cotton Candy",
+  "appearance": "dark",
+  "colors": {
+    "background": "#1a1630",
+    "surface": "#251f42",
+    "panel": "#1f1a39",
+    "border": "#3d3565",
+    "text": "#f3ecff",
+    "text-muted": "#b3a6d9",
+    "text-faint": "#7a6fa3",
+    "accent": "#ff9ad5",
+    "danger": "#ff6b8b",
+    "success": "#7ee8c5",
+    "warning": "#ffd98a",
+    "added": "var(--success)",
+    "removed": "var(--danger)",
+    "modified": "var(--warning)",
+    "backdrop": "rgba(0, 0, 0, 0.6)"
+  }
+}

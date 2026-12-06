@@ -1,0 +1,21 @@
+{
+  "name": "Lavender",
+  "appearance": "light",
+  "colors": {
+    "background": "#f8f5ff",
+    "surface": "#ece6fb",
+    "panel": "#f2eefd",
+    "border": "#d3c8f0",
+    "text": "#2e2545",
+    "text-muted": "#655a85",
+    "text-faint": "#9388b0",
+    "accent": "#7c4ddb",
+    "danger": "#d43f6a",
+    "success": "#2f9a82",
+    "warning": "#b7820a",
+    "added": "var(--success)",
+    "removed": "var(--danger)",
+    "modified": "var(--warning)",
+    "backdrop": "rgba(0, 0, 0, 0.6)"
+  }
+}

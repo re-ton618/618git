@@ -1,0 +1,21 @@
+{
+  "name": "Retro Desktop",
+  "appearance": "light",
+  "colors": {
+    "background": "#d4d0c8",
+    "surface": "#c0c0c0",
+    "panel": "#dedbd3",
+    "border": "#808080",
+    "text": "#000000",
+    "text-muted": "#3a3a3a",
+    "text-faint": "#6a6a6a",
+    "accent": "#000080",
+    "danger": "#b00000",
+    "success": "#007a33",
+    "warning": "#9a7b00",
+    "added": "var(--success)",
+    "removed": "var(--danger)",
+    "modified": "var(--warning)",
+    "backdrop": "rgba(0, 0, 0, 0.6)"
+  }
+}

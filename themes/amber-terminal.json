@@ -1,0 +1,21 @@
+{
+  "name": "Amber Terminal",
+  "appearance": "dark",
+  "colors": {
+    "background": "#0d0800",
+    "surface": "#1a1105",
+    "panel": "#140c02",
+    "border": "#3a2708",
+    "text": "#ffb000",
+    "text-muted": "#c28400",
+    "text-faint": "#7d5600",
+    "accent": "#ffe2a0",
+    "danger": "#ff5a36",
+    "success": "#9bd42c",
+    "warning": "#f5e642",
+    "added": "var(--success)",
+    "removed": "var(--danger)",
+    "modified": "var(--warning)",
+    "backdrop": "rgba(0, 0, 0, 0.6)"
+  }
+}

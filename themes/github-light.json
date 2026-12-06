@@ -1,0 +1,21 @@
+{
+  "name": "GitHub Light",
+  "appearance": "light",
+  "colors": {
+    "background": "#ffffff",
+    "surface": "#eaeef2",
+    "panel": "#f6f8fa",
+    "border": "#d0d7de",
+    "text": "#1f2328",
+    "text-muted": "#59636e",
+    "text-faint": "#818b98",
+    "accent": "#0969da",
+    "danger": "#d1242f",
+    "success": "#1a7f37",
+    "warning": "#9a6700",
+    "added": "var(--success)",
+    "removed": "var(--danger)",
+    "modified": "var(--warning)",
+    "backdrop": "rgba(0, 0, 0, 0.6)"
+  }
+}

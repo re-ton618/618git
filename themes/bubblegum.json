@@ -1,0 +1,21 @@
+{
+  "name": "Bubblegum",
+  "appearance": "dark",
+  "colors": {
+    "background": "#1f0f1a",
+    "surface": "#2d1626",
+    "panel": "#261220",
+    "border": "#4a2740",
+    "text": "#ffe6f3",
+    "text-muted": "#d19bbb",
+    "text-faint": "#96647f",
+    "accent": "#ff6ec7",
+    "danger": "#ff5c6c",
+    "success": "#5eeac0",
+    "warning": "#ffd166",
+    "added": "var(--success)",
+    "removed": "var(--danger)",
+    "modified": "var(--warning)",
+    "backdrop": "rgba(0, 0, 0, 0.6)"
+  }
+}

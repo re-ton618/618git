@@ -1,0 +1,12 @@
+{
+  "name": "618git",
+  "id": "com.git618.app",
+  "version": "0.1.0",
+  "build": 1,
+  "rust": ".",
+  "root": "App",
+  "appearance": "dark",
+  "window": {
+    "restoreBounds": true
+  }
+}
