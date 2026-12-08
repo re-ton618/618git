@@ -576,7 +576,7 @@ fn the_last_commit_is_amended_and_undone_while_it_is_only_here() {
     let last = repo.last_commit().unwrap().unwrap();
     repo.commit("Add notes and more", "", Some(&last.id))
         .unwrap();
-    let log = repo.log(0, PAGE).unwrap();
+    let log = repo.log(&LogFilter::default(), 0, PAGE).unwrap();
     assert_eq!(log.len(), 2);
     assert_eq!(log[0].summary, "Add notes and more");
     let detail = repo.commit_detail(&log[0]).unwrap();
@@ -587,12 +587,15 @@ fn the_last_commit_is_amended_and_undone_while_it_is_only_here() {
     assert!(repo.commit("Notes", "", Some(&last.id)).is_err());
     let amended = repo.last_commit().unwrap().unwrap();
     repo.commit("Notes", "", Some(&amended.id)).unwrap();
-    assert_eq!(repo.log(0, PAGE).unwrap()[0].summary, "Notes");
+    assert_eq!(
+        repo.log(&LogFilter::default(), 0, PAGE).unwrap()[0].summary,
+        "Notes"
+    );
     assert!(repo.undo_commit(&amended).is_err());
     // Undoing: the branch is back, the commit's changes are staged.
     let last = repo.last_commit().unwrap().unwrap();
     repo.undo_commit(&last).unwrap();
-    assert_eq!(repo.log(0, PAGE).unwrap().len(), 1);
+    assert_eq!(repo.log(&LogFilter::default(), 0, PAGE).unwrap().len(), 1);
     let status = repo.status().unwrap();
     let staged: Vec<(&str, Staged)> = status
         .files
@@ -639,7 +642,7 @@ fn a_pushed_commit_and_a_merge_are_not_rewritten() {
     assert!(pushed.pushed);
     assert_eq!(pushed.fixed(), Some("already pushed"));
     assert!(repo.undo_commit(&pushed).is_err());
-    assert_eq!(repo.log(0, PAGE).unwrap().len(), 1);
+    assert_eq!(repo.log(&LogFilter::default(), 0, PAGE).unwrap().len(), 1);
 
     // A branch made from it and not published yet: its tip is still a
     // commit the remote has.

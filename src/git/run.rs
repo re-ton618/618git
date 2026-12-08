@@ -201,14 +201,26 @@ pub(super) fn text(dir: &Path, args: &[&str]) -> Result<String> {
     git(dir, args).map(|bytes| String::from_utf8_lossy(&bytes).into_owned())
 }
 
-/// Why a `git` that exited with an error did.
+/// The lines of what Git says that name the problem begin with these.
+const NAMING: [&str; 2] = ["fatal: ", "error: "];
+
+/// Why a `git` that exited with an error did: what it wrote to its errors
+/// where a line of that names the problem or it wrote nothing else, and
+/// what it wrote to its output otherwise. A merge that stopped in conflict
+/// (`merge`, `pull`) says so on its output, and its errors then only hold
+/// what ran beside it: a fetch's report, `rerere`'s "Recorded preimage".
 pub(super) fn failure(output: &Output) -> Error {
-    let said = if output.stderr.trim().is_empty() {
-        String::from_utf8_lossy(&output.stdout).into_owned()
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let named = output.stderr.lines().any(|line| {
+        let line = line.trim();
+        NAMING.iter().any(|prefix| line.starts_with(prefix))
+    });
+    let said = if named || stdout.trim().is_empty() {
+        output.stderr.as_str()
     } else {
-        output.stderr.clone()
+        &*stdout
     };
-    Error::new(summary(&said, output.code))
+    Error::new(summary(said, output.code))
 }
 
 /// The one line of what Git said that names the problem: its first `fatal:`
@@ -219,11 +231,9 @@ fn summary(said: &str, code: i32) -> String {
         .map(str::trim)
         .filter(|line| !line.is_empty() && !line.starts_with("hint:"))
         .collect();
-    let named = lines.iter().find_map(|line| {
-        ["fatal: ", "error: "]
-            .iter()
-            .find_map(|prefix| line.strip_prefix(prefix))
-    });
+    let named = lines
+        .iter()
+        .find_map(|line| NAMING.iter().find_map(|prefix| line.strip_prefix(prefix)));
     let Some(line) = named.or(lines.last().copied()) else {
         return format!("Git failed (exit code {code}).");
     };

@@ -8,7 +8,7 @@ use nsh_core::prelude::*;
 use super::parts;
 use crate::{
     format,
-    git::{ChangeKind, FileStatus, Staged},
+    git::{ChangeKind, FileStatus, OperationKind, Staged},
     store::Store,
     theme,
     ui::{self, Mark, MenuRow, RowMenu, RowScroll, Tone, Voice},
@@ -263,6 +263,10 @@ fn file_menu(store: Store, row: usize) -> Vec<MenuRow> {
                 }
             }),
         ),
+        ui::menu_row(
+            "File history",
+            about(|store, path| store.show_file_history(path)),
+        ),
         ui::group_start(ui::menu_row(
             "Discard changes…",
             about(|store, path| store.ask_discard(path)),
@@ -328,11 +332,16 @@ fn commit_form(store: Store) -> View {
         let status = store.status.get();
         let staged = status.staged_count();
         let branch = status.head.label();
-        if store.merging.with(|merging| merging.is_some()) {
-            return match store.conflicts() {
-                0 => "Commit the merge".to_owned(),
-                _ => "Settle the conflicts to commit".to_owned(),
-            };
+        match store.operation_kind() {
+            Some(OperationKind::Merge) => {
+                return match store.conflicts() {
+                    0 => "Commit the merge".to_owned(),
+                    _ => "Settle the conflicts to commit".to_owned(),
+                };
+            }
+            // The others make their commits themselves.
+            Some(kind) => return format::capitalized(kind.in_progress()),
+            None => {}
         }
         if store.amend.get() {
             return match staged {

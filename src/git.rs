@@ -11,9 +11,12 @@
 //! Paths are the ones Git prints: relative to the repository's root, with
 //! forward slashes, on every platform.
 
+mod blame;
 mod branch;
 mod diff;
+mod graph;
 mod log;
+mod operation;
 #[cfg(test)]
 mod patch_tests;
 #[cfg(test)]
@@ -24,18 +27,28 @@ mod stash;
 mod status;
 #[cfg(test)]
 pub(crate) mod tests;
+mod words;
 
 use std::{
     fmt,
     path::{Path, PathBuf},
 };
 
-pub(crate) use branch::{Branch, Deletion, Merged, Merging};
+pub(crate) use blame::{Blame, BlameCommit, BlameLine, BlameOf};
+pub(crate) use branch::{Branch, Deletion, Merged};
 pub(crate) use diff::{Diff, DiffLine, LineKind, Side};
-pub(crate) use log::{Commit, CommitDetail, CommitFile, LastCommit, PAGE};
+pub(crate) use graph::{Graph, GraphRow, MOST_LANES};
+pub(crate) use log::{Commit, CommitDetail, CommitFile, LastCommit, LogFilter, PAGE};
+pub(crate) use operation::{Operation, OperationKind, Outcome};
 pub(crate) use setup::{Progress, clone_target};
 pub(crate) use stash::Stash;
 pub(crate) use status::{ChangeKind, FileStatus, Head, Staged, Status, folder_of, name_of};
+pub(crate) use words::MOST_MARKS;
+
+/// A commit's id as it is usually written: its first seven characters.
+pub(crate) fn short_id(id: &str) -> &str {
+    id.get(..7).unwrap_or(id)
+}
 
 /// What went wrong, in one sentence fit for a strip: Git's own words where
 /// it had any.

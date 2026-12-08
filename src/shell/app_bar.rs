@@ -344,14 +344,7 @@ fn repository_cell(store: Store, compact: Memo<bool>) -> impl IntoElement {
 fn sync_cell(store: Store, compact: Memo<bool>, remote_open: Signal<bool>) -> View {
     let sync = computed(move || store.sync());
     let waiting = move || store.waiting();
-    // The remote the step talks to: the upstream's, else the first one.
-    let remote = move || {
-        store
-            .status
-            .with(|status| status.upstream_remote().map(str::to_owned))
-            .or_else(|| store.remotes.with(|remotes| remotes.first().cloned()))
-            .unwrap_or_default()
-    };
+    let remote = move || store.sync_remote().unwrap_or_default();
     let says = move || match sync.get() {
         Sync::NoRemote => "Add remote".to_owned(),
         Sync::Publish { .. } => "Publish branch".to_owned(),

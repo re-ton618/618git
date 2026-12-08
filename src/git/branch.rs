@@ -1,9 +1,8 @@
 //! Branches: listing them, switching to one, making, renaming and deleting
-//! one, and merging one into what is checked out.
+//! one, and merging one into what is checked out. And tags: making one on
+//! a commit, and pushing it.
 
-use std::fs;
-
-use super::{Error, Repo, Result, run};
+use super::{Error, OperationKind, Repo, Result, run};
 
 const FORMAT: &str = "--format=%(refname)%1f%(upstream:short)%1f%(HEAD)%1f%(committerdate:unix)";
 
@@ -78,40 +77,8 @@ pub(crate) enum Merged {
     /// There was nothing of it that was not merged already.
     UpToDate,
     /// It stopped for the user to settle what both sides changed: the
-    /// merge is in progress ([`Repo::merging`]). What Git said.
+    /// merge is in progress ([`Repo::operation`]). What Git said.
     Conflicted(String),
-}
-
-/// A merge that stopped half way: files are left in conflict, and the next
-/// commit concludes it.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct Merging {
-    /// What is being merged in, as Git's message names it (`feature`), or
-    /// its commit's short id.
-    pub theirs: String,
-    /// The message Git wrote for the commit that concludes it: its first
-    /// line, and the rest.
-    pub summary: String,
-    pub description: String,
-}
-
-/// Git's message for a merge's commit, without the lines it comments out
-/// (the list of conflicts).
-fn merge_message(written: &str) -> (String, String) {
-    let kept: Vec<&str> = written
-        .lines()
-        .filter(|line| !line.starts_with('#'))
-        .collect();
-    let message = kept.join("\n");
-    let message = message.trim();
-    let (summary, description) = message.split_once('\n').unwrap_or((message, ""));
-    (summary.trim().to_owned(), description.trim().to_owned())
-}
-
-/// What a merge's message says is merged in: the name between its first
-/// quotes (`Merge branch 'feature' into main`).
-fn merged_name(summary: &str) -> Option<&str> {
-    summary.split('\'').nth(1).filter(|name| !name.is_empty())
 }
 
 /// `name` as a branch's name, or why it cannot be one.
@@ -122,6 +89,26 @@ fn branch_name<'a>(repo: &Repo, name: &'a str) -> Result<&'a str> {
     }
     run::git(repo.root(), &["check-ref-format", "--branch", name])
         .map_err(|_| Error::new(format!("{name:?} is not a valid branch name.")))?;
+    Ok(name)
+}
+
+/// `name` as a tag's name, or why it cannot be one.
+fn tag_name<'a>(repo: &Repo, name: &'a str) -> Result<&'a str> {
+    let name = name.trim();
+    if name.is_empty() {
+        return Err(Error::new("A tag needs a name."));
+    }
+    // `check-ref-format` takes `refs/tags/-x`, which `git tag` would read
+    // as an option.
+    let valid = !name.starts_with('-')
+        && run::git(
+            repo.root(),
+            &["check-ref-format", &format!("refs/tags/{name}")],
+        )
+        .is_ok();
+    if !valid {
+        return Err(Error::new(format!("{name:?} is not a valid tag name.")));
+    }
     Ok(name)
 }
 
@@ -226,61 +213,26 @@ impl Repo {
                 Merged::Done
             });
         }
-        if self.merging()?.is_some() {
-            return Ok(Merged::Conflicted(run::failure(&output).to_string()));
-        }
-        Err(run::failure(&output))
+        self.stopped(OperationKind::Merge, &output)
+            .map(Merged::Conflicted)
     }
 
-    /// The merge in progress, if there is one: it was begun here or by a
-    /// pull, and stopped for conflicts to be settled.
-    pub(crate) fn merging(&self) -> Result<Option<Merging>> {
-        let head = run::run(
-            self.root(),
-            &["rev-parse", "--verify", "--quiet", "--short", "MERGE_HEAD"],
-            None,
-        )?;
-        if head.code != 0 {
-            return Ok(None);
-        }
-        let theirs = String::from_utf8_lossy(&head.stdout).trim().to_owned();
-        let at = run::text(self.root(), &["rev-parse", "--git-path", "MERGE_MSG"])?;
-        // Relative to the root, where it is not absolute.
-        let written = fs::read_to_string(self.root().join(at.trim())).unwrap_or_default();
-        let (summary, description) = merge_message(&written);
-        Ok(Some(Merging {
-            theirs: merged_name(&summary).map_or(theirs, str::to_owned),
-            summary,
-            description,
-        }))
+    /// Makes the lightweight tag `name` on commit `id`. Git refuses one
+    /// that is there already.
+    pub(crate) fn create_tag(&self, name: &str, id: &str) -> Result<()> {
+        let name = tag_name(self, name)?;
+        run::git(self.root(), &["tag", name, id]).map(drop)
     }
 
-    /// Gives the merge in progress up: the index and the working tree are
-    /// as they were before it began. What was settled of its conflicts is
-    /// lost.
-    pub(crate) fn abort_merge(&self) -> Result<()> {
-        run::git(self.root(), &["merge", "--abort"]).map(drop)
+    /// Pushes the tag `name` to `remote`.
+    pub(crate) fn push_tag(&self, remote: &str, name: &str) -> Result<()> {
+        run::git(self.root(), &["push", remote, &format!("refs/tags/{name}")]).map(drop)
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn a_merge_message_reads_without_its_comments() {
-        let written = "Merge branch 'feature/login' into main\n\n# Conflicts:\n#\tREADME.md\n";
-        let (summary, description) = merge_message(written);
-        assert_eq!(summary, "Merge branch 'feature/login' into main");
-        assert_eq!(description, "");
-        assert_eq!(merged_name(&summary), Some("feature/login"));
-        assert_eq!(merged_name("Merge commit"), None);
-        let (summary, description) = merge_message("Merge it\n\nBecause.\n# no\n");
-        assert_eq!(
-            (summary.as_str(), description.as_str()),
-            ("Merge it", "Because.")
-        );
-    }
 
     #[test]
     fn branches_list_the_current_one_first_and_leave_out_tracked_remotes() {

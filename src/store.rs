@@ -21,8 +21,9 @@ use nsh_core::{element::Owner, file_dialog::OpenDialog, prelude::*};
 
 use crate::{
     git::{
-        self, Branch, ChangeKind, Commit, CommitDetail, Deletion, Diff, FileStatus, LastCommit,
-        Merged, Merging, Progress, Repo, Side, Staged, Stash, Status,
+        self, Blame, BlameOf, Branch, ChangeKind, Commit, CommitDetail, Deletion, Diff, FileStatus,
+        Graph, LastCommit, LogFilter, Merged, Operation, OperationKind, Outcome, Progress, Repo,
+        Side, Staged, Stash, Status,
     },
     storage,
     theme::ActiveTheme,
@@ -64,6 +65,27 @@ pub(crate) enum DiffState {
     Failed(String),
 }
 
+/// The blame a view shows.
+#[derive(Clone, PartialEq, Debug)]
+pub(crate) enum BlameState {
+    /// There is no file to blame.
+    Nothing,
+    /// The file is new: no commit has a line of it yet.
+    New,
+    Loading,
+    Ready(Rc<Blame>),
+    Failed(String),
+}
+
+/// What there is to blame of the file shown.
+enum Blamed {
+    /// No file shows.
+    Nothing,
+    /// The file is new: no commit has a line of it yet.
+    New,
+    Of(BlameOf),
+}
+
 /// Something that takes long enough to say so, and that the controls wait
 /// for.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -81,6 +103,11 @@ pub(crate) enum Busy {
     Deleting,
     Merging,
     Aborting,
+    Continuing,
+    Skipping,
+    Picking,
+    Reverting,
+    Tagging,
     Stashing,
     Restoring,
     Dropping,
@@ -102,7 +129,12 @@ impl Busy {
             Self::Renaming => "Renaming the branch…",
             Self::Deleting => "Deleting the branch…",
             Self::Merging => "Merging…",
-            Self::Aborting => "Giving the merge up…",
+            Self::Aborting => "Aborting…",
+            Self::Continuing => "Continuing…",
+            Self::Skipping => "Skipping the commit…",
+            Self::Picking => "Cherry-picking…",
+            Self::Reverting => "Reverting…",
+            Self::Tagging => "Tagging…",
             Self::Stashing => "Stashing the changes…",
             Self::Restoring => "Bringing the stash back…",
             Self::Dropping => "Dropping the stash…",
@@ -302,18 +334,45 @@ pub(crate) struct Store {
     /// Every commit is loaded: there is no more to ask for.
     history_end: Signal<bool>,
     history_loading: Signal<bool>,
+    /// What the history's search field holds, and the search it last
+    /// applied: the one the list is of.
+    pub history_query: Signal<String>,
+    pub history_filter: Signal<Rc<LogFilter>>,
+    /// Counts the lists of commits asked for, so that the answer to an
+    /// earlier search is dropped.
+    history_turn: Signal<u64>,
+    /// The list was emptied for another search, whose commits have not
+    /// come yet.
+    pub searching: Signal<bool>,
+    /// The lanes of the commits listed: none for a search that leaves
+    /// commits out.
+    pub graph: Signal<Rc<Graph>>,
     /// The commit opened, by its id.
     pub commit: Signal<Option<String>>,
     pub detail: Signal<Option<Rc<CommitDetail>>>,
     /// The file of the opened commit whose diff shows.
     pub commit_file: Signal<Option<String>>,
     pub commit_diff: Signal<DiffState>,
+    /// The content shows who last changed each line of the file, instead
+    /// of its diff; and that blame.
+    pub blaming: Signal<bool>,
+    pub blame: Signal<BlameState>,
+    /// What the blame is of, or is being read of; and whether a `git
+    /// blame` runs: there is one at a time.
+    blame_of: Signal<Option<BlameOf>>,
+    blame_running: Signal<bool>,
+    /// The opened commit was asked for by its id, not from the list: it
+    /// stays open while the list does not have it.
+    pinned: Signal<bool>,
 
-    /// The merge that stopped half way, while there is one.
-    pub merging: Signal<Option<Rc<Merging>>>,
+    /// The merge, rebase, cherry-pick or revert that stopped half way,
+    /// while there is one.
+    pub operation: Signal<Option<Rc<Operation>>>,
     /// The local branch Git kept when asked to delete it, and what it said:
     /// the question the Branches panel asks before it forces it.
     pub deleting: Signal<Option<(String, String)>>,
+    /// The commit being tagged, by its id, while its tag is being named.
+    pub tagging: Signal<Option<String>>,
 
     /// The changes put aside, the newest first.
     pub stashes: Signal<Rc<Vec<Stash>>>,
@@ -339,6 +398,7 @@ pub(crate) struct Store {
     diff_turn: Signal<u64>,
     detail_turn: Signal<u64>,
     commit_diff_turn: Signal<u64>,
+    blame_turn: Signal<u64>,
     stash_turn: Signal<u64>,
     stash_diff_turn: Signal<u64>,
 }
@@ -378,12 +438,23 @@ impl Store {
             commits: signal(Rc::default()),
             history_end: signal(false),
             history_loading: signal(false),
+            history_query: signal(String::new()),
+            history_filter: signal(Rc::default()),
+            history_turn: signal(0),
+            searching: signal(false),
+            graph: signal(Rc::default()),
             commit: signal(None),
             detail: signal(None),
             commit_file: signal(None),
             commit_diff: signal(DiffState::Nothing),
-            merging: signal(None),
+            blaming: signal(false),
+            blame: signal(BlameState::Nothing),
+            blame_of: signal(None),
+            blame_running: signal(false),
+            pinned: signal(false),
+            operation: signal(None),
             deleting: signal(None),
+            tagging: signal(None),
             stashes: signal(Rc::default()),
             stash: signal(None),
             stash_detail: signal(None),
@@ -396,6 +467,7 @@ impl Store {
             diff_turn: signal(0),
             detail_turn: signal(0),
             commit_diff_turn: signal(0),
+            blame_turn: signal(0),
             stash_turn: signal(0),
             stash_diff_turn: signal(0),
         };
@@ -438,9 +510,10 @@ impl Store {
         });
     }
 
-    /// [`Self::work`] for what talks to a remote: out of the line, so that
-    /// the changes can still be read and staged while it runs.
-    fn network<T: Send + 'static>(
+    /// [`Self::work`] out of the line, for what talks to a remote or only
+    /// reads for long: the changes can still be read and staged while it
+    /// runs.
+    fn aside<T: Send + 'static>(
         self,
         job: impl FnOnce(&Repo) -> git::Result<T> + Send + 'static,
         then: impl FnOnce(git::Result<T>) + 'static,
@@ -507,11 +580,12 @@ impl Store {
                 Ok(None) => {}
                 Err(error) => self.say(Voice::Failed, error.to_string()),
             }
+            // Which reads the history again too, where it shows or what
+            // is checked out moved.
             self.refresh_then(move || self.settling.set(false));
-            self.load_history();
         };
         if remote {
-            self.network(job, done);
+            self.aside(job, done);
         } else {
             self.work(job, done);
         }
@@ -727,12 +801,22 @@ impl Store {
         self.commits.set(Rc::default());
         self.history_end.set(false);
         self.history_loading.set(false);
+        self.searching.set(false);
+        self.history_query.set(String::new());
+        self.history_filter.set(Rc::default());
+        self.graph.set(Rc::default());
         self.commit.set(None);
         self.detail.set(None);
         self.commit_file.set(None);
         self.commit_diff.set(DiffState::Nothing);
-        self.merging.set(None);
+        self.blaming.set(false);
+        self.blame.set(BlameState::Nothing);
+        self.blame_of.set(None);
+        self.blame_running.set(false);
+        self.pinned.set(false);
+        self.operation.set(None);
         self.deleting.set(None);
+        self.tagging.set(None);
         self.stashes.set(Rc::default());
         self.stash.set(None);
         self.stash_detail.set(None);
@@ -793,7 +877,7 @@ impl Store {
                     let branches = scope.spawn(|| repo.branches());
                     let remotes = scope.spawn(|| repo.remotes());
                     let last = scope.spawn(|| repo.last_commit());
-                    let merging = scope.spawn(|| repo.merging());
+                    let operation = scope.spawn(|| repo.operation());
                     let stashes = scope.spawn(|| repo.stashes());
                     let status = repo.status();
                     Ok((
@@ -801,13 +885,13 @@ impl Store {
                         read(branches)?,
                         read(remotes)?,
                         read(last)?,
-                        read(merging)?,
+                        read(operation)?,
                         read(stashes)?,
                     ))
                 })
             },
             move |result| match result {
-                Ok((status, branches, remotes, last, merging, stashes)) => {
+                Ok((status, branches, remotes, last, operation, stashes)) => {
                     let head_moved = self.status.with_untracked(|was| was.head != status.head);
                     batch(|| {
                         // The selection follows the file; when it is gone,
@@ -836,7 +920,7 @@ impl Store {
                         }
                         // The commit being amended is gone, or is not to
                         // be rewritten any more (it was pushed meanwhile).
-                        self.merge_read(merging);
+                        self.operation_read(operation);
                         if self.amend.get_untracked()
                             && (!same || untracked(|| self.rewrite_refused()).is_some())
                         {
@@ -845,6 +929,11 @@ impl Store {
                         self.stashes_read(stashes);
                     });
                     self.load_diff();
+                    if head_moved {
+                        // Another branch: a commit opened by its id was
+                        // of the one before.
+                        self.pinned.set(false);
+                    }
                     if head_moved || self.tab.get_untracked() == Tab::History {
                         self.load_history();
                     }
@@ -864,33 +953,185 @@ impl Store {
         if tab == Tab::History {
             self.load_history();
         }
+        self.load_blame();
     }
 
-    /// Takes in whether a merge is in progress, as just read. When one
+    /// Shows who last changed each line of the file shown, or its diff.
+    pub(crate) fn set_blaming(self, on: bool) {
+        self.blaming.set(on);
+        self.load_blame();
+    }
+
+    /// What there is to blame of the file the tab shown shows: the changed
+    /// file selected, as the working tree has it, or the opened commit's
+    /// file, as that commit has it.
+    fn blamed(self) -> Blamed {
+        match self.tab.get_untracked() {
+            Tab::Changes => {
+                let status = self.status.get_untracked();
+                let selected = self.selected.get_untracked();
+                let Some(file) = selected.as_deref().and_then(|path| status.file(path)) else {
+                    return Blamed::Nothing;
+                };
+                match (file.kind, &file.orig_path) {
+                    // Git blames no file that is not in the index, and
+                    // one that came into it has no commit either.
+                    (ChangeKind::Added | ChangeKind::Untracked, _) => Blamed::New,
+                    // Gone from the working tree: as the last commit had
+                    // it.
+                    (ChangeKind::Deleted, _) => Blamed::Of(BlameOf::at("HEAD", &file.path)),
+                    // The history is of where the file was.
+                    (ChangeKind::Renamed, Some(was)) => Blamed::Of(BlameOf {
+                        rev: None,
+                        path: was.clone(),
+                        renamed_to: Some(file.path.clone()),
+                    }),
+                    _ => Blamed::Of(BlameOf::working_tree(&file.path)),
+                }
+            }
+            Tab::History => {
+                let detail = self.detail.get_untracked();
+                let path = self.commit_file.get_untracked();
+                let file = detail
+                    .as_ref()
+                    .zip(path.as_deref())
+                    .and_then(|(detail, path)| {
+                        let file = detail.files.iter().find(|file| file.path == path)?;
+                        Some((&detail.commit.id, file))
+                    });
+                match file {
+                    // A file the commit deleted is as its parent had it.
+                    Some((id, file)) if file.kind == ChangeKind::Deleted => {
+                        Blamed::Of(BlameOf::at(&format!("{id}^"), &file.path))
+                    }
+                    Some((id, file)) => Blamed::Of(BlameOf::at(id, &file.path)),
+                    None => Blamed::Nothing,
+                }
+            }
+            Tab::Stashes => Blamed::Nothing,
+        }
+    }
+
+    /// Reads the blame of the file shown, while blaming. Asked whenever
+    /// that file may be another one or may have changed. What a commit has
+    /// does not change: the blame of it that is there, or on its way,
+    /// stands.
+    fn load_blame(self) {
+        if !self.blaming.get_untracked() {
+            return;
+        }
+        let of = match self.blamed() {
+            Blamed::Of(of) => of,
+            Blamed::Nothing => return self.blame_is(BlameState::Nothing),
+            Blamed::New => return self.blame_is(BlameState::New),
+        };
+        let same = self
+            .blame_of
+            .with_untracked(|was| was.as_ref() == Some(&of));
+        if same && self.tab.get_untracked() == Tab::History {
+            return;
+        }
+        self.blame_turn.set(self.blame_turn.get_untracked() + 1);
+        // Another file's blame does not stay under this one's name; the
+        // same file's does, until it has been read again.
+        if !same {
+            self.blame_of.set(Some(of));
+            self.blame.set(BlameState::Loading);
+        }
+        self.read_blame();
+    }
+
+    /// Shows `state` where there is no blame to read.
+    fn blame_is(self, state: BlameState) {
+        self.blame_turn.set(self.blame_turn.get_untracked() + 1);
+        self.blame_of.set(None);
+        self.blame.set(state);
+    }
+
+    /// Reads the blame asked for last, one `git blame` at a time: it may
+    /// take seconds, and the files passed by on the way to another would
+    /// each leave one running. The one that ends reads again where another
+    /// was asked for meanwhile.
+    fn read_blame(self) {
+        if self.blame_running.get_untracked() {
+            return;
+        }
+        let Some(of) = self.blame_of.get_untracked() else {
+            return;
+        };
+        let turn = self.blame_turn.get_untracked();
+        let asked = of.clone();
+        self.blame_running.set(true);
+        // It only reads: out of the line.
+        self.aside(
+            move |repo| repo.blame(&of),
+            move |result| {
+                self.blame_running.set(false);
+                // Still the file shown: its blame shows, though it is to
+                // be read again (the working tree's is, whenever the
+                // repository is).
+                if self
+                    .blame_of
+                    .with_untracked(|now| now.as_ref() == Some(&asked))
+                {
+                    let state = match result {
+                        Ok(blame) => BlameState::Ready(Rc::new(blame)),
+                        Err(error) => BlameState::Failed(error.to_string()),
+                    };
+                    if self.blame.with_untracked(|shown| *shown != state) {
+                        self.blame.set(state);
+                    }
+                }
+                if self.blame_turn.get_untracked() != turn {
+                    self.read_blame();
+                }
+            },
+        );
+    }
+
+    /// Takes in the operation in progress, as just read. When a merge
     /// begins, the commit form gets Git's message for the commit that
     /// concludes it, unless something is being written there; when it is
     /// over, a message that is still Git's goes again.
-    fn merge_read(self, merging: Option<Merging>) {
-        let was = self.merging.get_untracked();
-        if was.as_deref() == merging.as_ref() {
+    fn operation_read(self, read: Option<Operation>) {
+        let was = self.operation.get_untracked();
+        if was.as_deref() == read.as_ref() {
             return;
         }
+        let message = |op: &Operation| match op {
+            Operation::Merge {
+                summary,
+                description,
+                ..
+            } => Some((summary.clone(), description.clone())),
+            _ => None,
+        };
         let written = (
             self.summary.get_untracked(),
             self.description.get_untracked(),
         );
-        match (&was, &merging) {
-            (None, Some(now)) if written.0.trim().is_empty() && written.1.trim().is_empty() => {
-                self.summary.set(now.summary.clone());
-                self.description.set(now.description.clone());
+        match (
+            was.as_deref().and_then(message),
+            read.as_ref().and_then(message),
+        ) {
+            (None, Some((summary, description)))
+                if written.0.trim().is_empty() && written.1.trim().is_empty() =>
+            {
+                self.summary.set(summary);
+                self.description.set(description);
             }
-            (Some(was), None) if written == (was.summary.clone(), was.description.clone()) => {
+            (Some(was), None) if written == was => {
                 self.summary.set(String::new());
                 self.description.set(String::new());
             }
             _ => {}
         }
-        self.merging.set(merging.map(Rc::new));
+        self.operation.set(read.map(Rc::new));
+    }
+
+    /// Which operation is in progress (tracked).
+    pub(crate) fn operation_kind(self) -> Option<OperationKind> {
+        self.operation.with(|op| op.as_ref().map(|op| op.kind()))
     }
 
     /// Takes in the stashes, as just read: the opened one stays open while
@@ -972,6 +1213,7 @@ impl Store {
     }
 
     fn load_diff(self) {
+        self.load_blame();
         let turn = self.diff_turn.get_untracked() + 1;
         self.diff_turn.set(turn);
         let status = self.status.get_untracked();
@@ -1191,11 +1433,13 @@ impl Store {
     /// summary, and nothing else running. An amended commit may change the
     /// message alone.
     pub(crate) fn can_commit(self) -> bool {
-        let ready = match self.merging.with(|merging| merging.is_some()) {
+        let ready = match self.operation_kind() {
             // The commit that concludes a merge may change nothing itself;
             // it waits for every conflict to be settled.
-            true => self.conflicts() == 0,
-            false => self.amend.get() || self.status.with(|status| status.staged_count() > 0),
+            Some(OperationKind::Merge) => self.conflicts() == 0,
+            // The others make their commits themselves.
+            Some(_) => false,
+            None => self.amend.get() || self.status.with(|status| status.staged_count() > 0),
         };
         !self.waiting() && ready && self.summary.with(|summary| !summary.trim().is_empty())
     }
@@ -1251,8 +1495,8 @@ impl Store {
     /// no forced push: a commit a remote has stays as it is, and so does a
     /// merge.
     pub(crate) fn rewrite_refused(self) -> Option<&'static str> {
-        if self.merging.with(|merging| merging.is_some()) {
-            return Some("merge in progress");
+        if let Some(kind) = self.operation_kind() {
+            return Some(kind.in_progress());
         }
         self.last.with(|last| {
             last.as_ref()
@@ -1324,43 +1568,85 @@ impl Store {
 
     // ----- the history -------------------------------------------------
 
-    /// Reads the newest commits. The list is replaced only when they are
-    /// not the ones it starts with, so that reading again keeps what was
-    /// scrolled to and opened.
+    /// Reads the newest commits the search keeps, as many as are listed: a
+    /// tag or a branch that came onto a commit far down the list shows
+    /// there too. The list is replaced only when they are not the ones it
+    /// starts with, so that reading again keeps what was scrolled to and
+    /// opened.
     pub(crate) fn load_history(self) {
-        self.work(
-            |repo| repo.log(0, git::PAGE),
-            move |result| match result {
-                Ok(page) => {
-                    let same = self.commits.with_untracked(|known| {
-                        known.len() >= page.len() && known[..page.len()] == page[..]
-                    }) && !page.is_empty();
-                    if !same {
-                        self.history_end.set(page.len() < git::PAGE);
-                        self.commits.set(Rc::new(page));
+        let turn = self.history_turn.get_untracked() + 1;
+        self.history_turn.set(turn);
+        let filter = self
+            .history_filter
+            .with_untracked(|filter| (**filter).clone());
+        let narrows = filter.narrows();
+        let listed = self.commits.with_untracked(|commits| commits.len());
+        let limit = listed.max(git::PAGE);
+        let job = move |repo: &Repo| repo.log(&filter, 0, limit);
+        let then = move |result: git::Result<Vec<Commit>>| {
+            if self.history_turn.get_untracked() == turn {
+                self.searching.set(false);
+                self.history_read(result, limit);
+            }
+        };
+        // A search through the whole history only reads, and for long: out
+        // of the line, staging does not wait behind it.
+        if narrows {
+            self.aside(job, then);
+        } else {
+            self.work(job, then);
+        }
+    }
+
+    /// Takes in the newest commits, as [`Self::load_history`] just read
+    /// up to `limit` of them.
+    fn history_read(self, result: git::Result<Vec<Commit>>, limit: usize) {
+        match result {
+            Ok(page) => {
+                let same = self.commits.with_untracked(|known| {
+                    known.len() >= page.len() && known[..page.len()] == page[..]
+                }) && !page.is_empty();
+                if !same {
+                    // A search that leaves commits out has no graph: the
+                    // parents its lines would run to are missing.
+                    let mut graph = Graph::default();
+                    if !self
+                        .history_filter
+                        .with_untracked(|filter| filter.narrows())
+                    {
+                        graph.extend(&page);
                     }
-                    // The opened commit stays open while it is listed; else
-                    // the newest opens.
-                    let commits = self.commits.get_untracked();
-                    let open = self.commit.get_untracked();
-                    let listed = open
-                        .as_ref()
-                        .is_some_and(|id| commits.iter().any(|commit| &commit.id == id));
-                    if !listed {
-                        match commits.first() {
-                            Some(first) => self.open_commit(&first.id.clone()),
-                            None => batch(|| {
-                                self.commit.set(None);
-                                self.detail.set(None);
-                                self.commit_file.set(None);
-                                self.commit_diff.set(DiffState::Nothing);
-                            }),
-                        }
+                    batch(|| {
+                        self.history_end.set(page.len() < limit);
+                        self.graph.set(Rc::new(graph));
+                        self.commits.set(Rc::new(page));
+                    });
+                }
+                let commits = self.commits.get_untracked();
+                let open = self.commit.get_untracked();
+                let listed = open
+                    .as_ref()
+                    .is_some_and(|id| commits.iter().any(|commit| &commit.id == id));
+                if listed {
+                    // One opened by its id that the list has now is a
+                    // commit of the list like the others.
+                    self.pinned.set(false);
+                } else if !self.pinned.get_untracked() {
+                    // The opened commit stays open while it is listed;
+                    // else the newest opens.
+                    match commits.first() {
+                        Some(first) => self.open_commit(&first.id.clone()),
+                        None => batch(|| {
+                            self.commit.set(None);
+                            self.detail.set(None);
+                            self.commit_file.set(None);
+                            self.commit_diff.set(DiffState::Nothing);
+                        }),
                     }
                 }
-                Err(error) => self.say(Voice::Failed, error.to_string()),
-            },
-        );
+            }
+            Err(error) => self.say(Voice::Failed, error.to_string()),
+        }
     }
 
     /// Reads the next commits after the ones listed, when there are more.
@@ -1372,44 +1658,130 @@ impl Store {
         if known == 0 {
             return;
         }
+        let asked = self.history_filter.get_untracked();
+        let filter = (*asked).clone();
+        let narrows = filter.narrows();
         self.history_loading.set(true);
-        self.work(
-            move |repo| repo.log(known, git::PAGE),
-            move |result| {
-                self.history_loading.set(false);
-                let Ok(page) = result else { return };
-                self.history_end.set(page.len() < git::PAGE);
-                // The list may have been read again meanwhile: the page
-                // only goes after the commits it was asked to follow.
-                // Added to the list itself: the commits it holds are not
-                // copied to make room for a page more.
-                if self.commits.with_untracked(|commits| commits.len()) == known {
+        let job = move |repo: &Repo| repo.log(&filter, known, git::PAGE);
+        let then = move |result: git::Result<Vec<Commit>>| {
+            self.history_loading.set(false);
+            // Another search: the page is of what was listed before.
+            if !self
+                .history_filter
+                .with_untracked(|now| Rc::ptr_eq(now, &asked))
+            {
+                return;
+            }
+            let Ok(page) = result else { return };
+            self.history_end.set(page.len() < git::PAGE);
+            // The list may have been read again meanwhile: the page only
+            // goes after the commits it was asked to follow. Added to the
+            // list itself: the commits it holds are not copied to make
+            // room for a page more.
+            if self.commits.with_untracked(|commits| commits.len()) == known {
+                batch(|| {
+                    if !narrows {
+                        self.graph.update(|graph| Rc::make_mut(graph).extend(&page));
+                    }
                     self.commits
                         .update(|commits| Rc::make_mut(commits).extend(page));
-                }
-            },
-        );
+                });
+            }
+        };
+        if narrows {
+            self.aside(job, then);
+        } else {
+            self.work(job, then);
+        }
+    }
+
+    /// Has the history list the commits `filter` keeps: emptied, the list
+    /// is read anew from its top by the [`Self::load_history`] that
+    /// follows.
+    fn set_filter(self, filter: LogFilter) {
+        batch(|| {
+            self.history_filter.set(Rc::new(filter));
+            self.commits.set(Rc::default());
+            self.graph.set(Rc::default());
+            self.history_end.set(false);
+            self.pinned.set(false);
+            self.searching.set(true);
+        });
+    }
+
+    /// Lists the commits the search field asks for, from the newest.
+    pub(crate) fn search_history(self) {
+        let filter = LogFilter::parse(&self.history_query.get_untracked());
+        if self.history_filter.with_untracked(|now| **now == filter) {
+            return;
+        }
+        self.set_filter(filter);
+        self.load_history();
+    }
+
+    /// Lists the commits that changed the file at `path`, in History.
+    pub(crate) fn show_file_history(self, path: &str) {
+        batch(|| {
+            self.history_query.set(LogFilter::term("path", path));
+            // The filter is set as it is, not read from the field: a path
+            // with a `"` in it is still the path.
+            self.set_filter(LogFilter {
+                paths: vec![path.to_owned()],
+                ..LogFilter::default()
+            });
+            self.blaming.set(false);
+        });
+        self.show(Tab::History);
+    }
+
+    /// Opens the commit `id` in History, with its diff: the one a line of
+    /// a blame was last changed in.
+    pub(crate) fn show_commit(self, id: &str) {
+        self.blaming.set(false);
+        self.open_commit(id);
+        self.show(Tab::History);
+    }
+
+    /// Empties the search field, and lists every commit again.
+    pub(crate) fn clear_history_search(self) {
+        self.history_query.set(String::new());
+        self.search_history();
     }
 
     /// Opens the commit `id`: its message, its files, and the diff of the
-    /// first of them.
+    /// first of them, or of the file searched for where it has it. One the
+    /// list does not have is read by its id, and stays open.
     pub(crate) fn open_commit(self, id: &str) {
-        let commit = self
+        let listed = self
             .commits
             .with_untracked(|commits| commits.iter().find(|commit| commit.id == id).cloned());
-        let Some(commit) = commit else { return };
+        self.pinned.set(listed.is_none());
         let turn = self.detail_turn.get_untracked() + 1;
         self.detail_turn.set(turn);
-        self.commit.set(Some(commit.id.clone()));
+        self.commit.set(Some(id.to_owned()));
+        let filter = self.history_filter.get_untracked();
+        let id = id.to_owned();
         self.work(
-            move |repo| repo.commit_detail(&commit),
+            move |repo| {
+                let commit = match listed {
+                    Some(commit) => commit,
+                    None => repo.commit_named(&id)?,
+                };
+                repo.commit_detail(&commit)
+            },
             move |result| {
                 if self.detail_turn.get_untracked() != turn {
                     return;
                 }
                 match result {
                     Ok(detail) => {
-                        let first = detail.files.first().map(|file| file.path.clone());
+                        let searched = filter
+                            .paths
+                            .first()
+                            .and_then(|path| detail.files.iter().find(|file| &file.path == path));
+                        let first = searched
+                            .or(detail.files.first())
+                            .map(|file| file.path.clone());
                         batch(|| {
                             self.detail.set(Some(Rc::new(detail)));
                             self.commit_file.set(first);
@@ -1435,6 +1807,7 @@ impl Store {
     }
 
     fn load_commit_diff(self) {
+        self.load_blame();
         self.load_file_diff(
             self.detail,
             self.commit_file,
@@ -1725,13 +2098,155 @@ impl Store {
         );
     }
 
-    /// Gives the merge in progress up.
-    pub(crate) fn abort_merge(self) {
+    /// Gives the operation in progress up.
+    pub(crate) fn abort_operation(self) {
+        let Some(kind) = untracked(|| self.operation_kind()) else {
+            return;
+        };
         self.act(
             Busy::Aborting,
             false,
-            "Gave the merge up: everything is as it was before it.",
-            |repo| repo.abort_merge(),
+            format!(
+                "Gave the {} up: everything is as it was before it.",
+                kind.noun()
+            ),
+            move |repo| repo.abort_operation(kind),
+            || {},
+        );
+    }
+
+    /// Moves the operation in progress on, once its conflicts are settled
+    /// and staged.
+    pub(crate) fn continue_operation(self) {
+        let Some(kind) = untracked(|| self.operation_kind()) else {
+            return;
+        };
+        self.step(
+            Busy::Continuing,
+            format!("Finished the {}.", kind.noun()),
+            move |repo| repo.continue_operation(kind),
+        );
+    }
+
+    /// Leaves out the commit the operation stopped at, and goes on.
+    pub(crate) fn skip_operation(self) {
+        let Some(kind) = untracked(|| self.operation_kind()) else {
+            return;
+        };
+        self.step(
+            Busy::Skipping,
+            format!("Skipped the commit: the {} is finished.", kind.noun()),
+            move |repo| repo.skip_operation(kind),
+        );
+    }
+
+    /// Runs `job`, a step of a sequence of commits, as [`Self::act_on`]
+    /// does. Done, it says `passed`; stopped in conflict, it says Git's
+    /// own words and shows the changes, where the conflict is settled.
+    fn step(
+        self,
+        busy: Busy,
+        passed: String,
+        job: impl FnOnce(&Repo) -> git::Result<Outcome> + Send + 'static,
+    ) {
+        self.act_on(busy, false, job, move |outcome| {
+            Some(match outcome {
+                Outcome::Done => Said::new(Voice::Passed, passed),
+                Outcome::Stopped(said) => {
+                    self.show(Tab::Changes);
+                    Said::new(Voice::Failed, said)
+                }
+            })
+        });
+    }
+
+    /// The listed commit `id`, and the name of what is checked out: what a
+    /// cherry-pick or a revert applies, and onto what. None while an
+    /// operation is in progress, which is moved on or given up first.
+    fn applied(self, id: &str) -> Option<(Commit, String)> {
+        if self.operation.with_untracked(Option::is_some) {
+            return None;
+        }
+        let commit = self
+            .commits
+            .with_untracked(|commits| commits.iter().find(|commit| commit.id == id).cloned())?;
+        let head = self.status.with_untracked(|status| status.head.label());
+        Some((commit, head))
+    }
+
+    /// Applies the listed commit `id` onto what is checked out. One that
+    /// stops in conflict stays in progress, as a merge does.
+    pub(crate) fn cherry_pick(self, id: &str) {
+        let Some((commit, head)) = self.applied(id) else {
+            return;
+        };
+        self.step(
+            Busy::Picking,
+            format!("Cherry-picked “{}” onto {head}.", commit.summary),
+            move |repo| repo.cherry_pick(&commit),
+        );
+    }
+
+    /// Makes the commit that undoes the listed commit `id`.
+    pub(crate) fn revert(self, id: &str) {
+        let Some((commit, head)) = self.applied(id) else {
+            return;
+        };
+        self.step(
+            Busy::Reverting,
+            format!("Reverted “{}” on {head}.", commit.summary),
+            move |repo| repo.revert(&commit),
+        );
+    }
+
+    /// Asks for the name of a tag on the commit `id`: History's entry row
+    /// shows until it is given or let go of.
+    pub(crate) fn ask_tag(self, id: &str) {
+        self.tagging.set(Some(id.to_owned()));
+    }
+
+    /// Lets go of the tag being named.
+    pub(crate) fn cancel_tag(self) {
+        self.tagging.set(None);
+    }
+
+    /// Makes the tag `name` on the commit being tagged. The entry row goes
+    /// once it is made, and what was typed in it with it.
+    pub(crate) fn create_tag(self, name: &str) {
+        let Some(id) = self.tagging.get_untracked() else {
+            return;
+        };
+        let name = name.trim().to_owned();
+        let passed = format!("Tagged {} as {name}.", git::short_id(&id));
+        self.act(
+            Busy::Tagging,
+            false,
+            passed,
+            move |repo| repo.create_tag(&name, &id),
+            move || self.tagging.set(None),
+        );
+    }
+
+    /// The remote the branch checked out talks to (tracked): its
+    /// upstream's, else the first one.
+    pub(crate) fn sync_remote(self) -> Option<String> {
+        self.status
+            .with(|status| status.upstream_remote().map(str::to_owned))
+            .or_else(|| self.remotes.with(|remotes| remotes.first().cloned()))
+    }
+
+    /// Pushes the tag `name` to [`Self::sync_remote`].
+    pub(crate) fn push_tag(self, name: &str) {
+        let Some(remote) = untracked(|| self.sync_remote()) else {
+            return;
+        };
+        let name = name.to_owned();
+        let passed = format!("Pushed the tag {name} to {remote}.");
+        self.act(
+            Busy::Pushing,
+            true,
+            passed,
+            move |repo| repo.push_tag(&remote, &name),
             || {},
         );
     }

@@ -14,7 +14,7 @@
 
 use std::{collections::BTreeSet, fs, ops::Range, sync::Arc};
 
-use super::{ChangeKind, CommitFile, Error, FileStatus, Repo, Result, run};
+use super::{ChangeKind, CommitFile, Error, FileStatus, Repo, Result, run, words};
 
 /// The most lines of a diff that are kept; a longer one is cut there and
 /// says so ([`Diff::truncated`]).
@@ -80,6 +80,10 @@ pub(crate) struct DiffLine {
     /// that is not `text`'s own bytes (a tab, a carriage return, bytes that
     /// are not UTF-8): most lines are kept once.
     written: Option<Box<[u8]>>,
+    /// The words that changed in it, where it was edited in place: byte
+    /// ranges of `text`, in order, at most [`words::MOST_MARKS`]. Shared,
+    /// as `text` is: a row that shows the line does not copy them.
+    pub marks: Option<Arc<[Range<u32>]>>,
 }
 
 impl DiffLine {
@@ -87,6 +91,28 @@ impl DiffLine {
     /// line of the file (not a hunk's header, nor a note).
     fn raw(&self) -> &[u8] {
         self.written.as_deref().unwrap_or(self.text.as_bytes())
+    }
+
+    /// Its text cut around its marks: what is not marked, what is, and so
+    /// on, the rest empty. Without marks, its whole text then nothing.
+    pub(crate) fn pieces(&self) -> [&str; 2 * words::MOST_MARKS + 1] {
+        let mut pieces = [""; 2 * words::MOST_MARKS + 1];
+        let mut from = 0;
+        let mut at = 0;
+        for mark in self
+            .marks
+            .as_deref()
+            .into_iter()
+            .flatten()
+            .take(words::MOST_MARKS)
+        {
+            let (start, end) = (mark.start as usize, mark.end as usize);
+            pieces[at] = &self.text[from..start];
+            pieces[at + 1] = &self.text[start..end];
+            (from, at) = (end, at + 2);
+        }
+        pieces[at] = &self.text[from..];
+        pieces
     }
 }
 
@@ -211,6 +237,7 @@ impl Diff {
             }
         }
         diff.close_hunks();
+        words::mark(&mut diff.lines);
         diff.fit();
         diff
     }
@@ -302,6 +329,7 @@ impl Diff {
             new,
             text,
             written,
+            marks: None,
         });
     }
 
@@ -665,7 +693,7 @@ fn hunk_ranges(header: &[u8]) -> Option<(u32, u32, u32, u32)> {
 
 /// A line as it is drawn: without the carriage return of a CRLF file, its
 /// tabs as spaces up to the next tab stop.
-fn shown(line: &str) -> std::borrow::Cow<'_, str> {
+pub(super) fn shown(line: &str) -> std::borrow::Cow<'_, str> {
     let line = line.strip_suffix('\r').unwrap_or(line);
     if !line.contains('\t') {
         return line.into();

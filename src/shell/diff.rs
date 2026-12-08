@@ -17,38 +17,28 @@ use std::rc::Rc;
 
 use nsh_core::{LineHeight, element::AnimatedValue, prelude::*};
 
+use super::code::{
+    CHARACTER_ASPECT, CODE_PADDING, CODE_TEXT_SIZE, NUMBER_PADDING, NUMBER_TEXT_SIZE, ROW, clipped,
+    columns, number_width,
+};
 use crate::{
-    git::{Diff, DiffLine, LineKind, Side},
+    git::{Diff, DiffLine, LineKind, MOST_MARKS, Side},
     store::{DiffState, Store},
     theme,
     ui::{self, MenuRow, RowMenu, RowScroll, Voice},
 };
 
-/// A row of the diff: a line of code, or a hunk's header. All are one
-/// height.
-const ROW: Points = px(20.0);
-/// A line of code's text.
-const CODE_TEXT_SIZE: f32 = 11.0;
-/// A line number, and the inset of its column.
-const NUMBER_TEXT_SIZE: f32 = 10.0;
-const NUMBER_PADDING: f32 = 6.0;
-/// The fewest digits a number column has room for.
-const NUMBER_MIN_DIGITS: usize = 3;
 /// The column of `+` and `−`.
 const MARK_WIDTH: f32 = 18.0;
-/// The code's inset at its far edge.
-const CODE_PADDING: f32 = 10.0;
 /// A hunk's header is written smaller.
 const HUNK_TEXT_SIZE: f32 = 10.0;
 /// The fill of a changed line: 10% of its color.
 const CHANGE_TINT: f32 = 0.10;
+/// The fill behind the words that changed in a line edited in place: a
+/// stronger tint of the line's color.
+const WORD_TINT: f32 = 0.30;
 /// The fill of a picked line's numbers: the selected tint.
 const PICKED_TINT: f32 = 0.10;
-/// A character is 0.6 of its text size wide.
-const CHARACTER_ASPECT: f32 = 0.6;
-/// The most characters of a line that are drawn; a longer one (a minified
-/// file's) ends in `…`.
-const MOST_COLUMNS: usize = 2000;
 
 /// The diff `state` holds, or what there is to say instead of it
 /// (`nothing` while nothing is selected). `key` names what the diff is of:
@@ -107,15 +97,6 @@ pub(super) fn pane(
         .child(lines)
 }
 
-/// How many columns `text` takes in a monospace face: one a character, two
-/// for the wide ones (CJK, emoji), erring on the wide side.
-fn columns(text: &str) -> usize {
-    text.chars()
-        .take(MOST_COLUMNS)
-        .map(|letter| if (letter as u32) < 0x1100 { 1 } else { 2 })
-        .sum()
-}
-
 /// What a row and its cells share: the diff, where it is scrolled to
 /// sideways, and the width of a number column.
 #[derive(Clone, Copy)]
@@ -149,8 +130,7 @@ fn list(diff: Memo<Option<Rc<Diff>>>, staging: Option<Store>) -> AnyElement {
                     .unwrap_or(0)
             })
         });
-        let digits = most.to_string().len().max(NUMBER_MIN_DIGITS);
-        digits as f32 * NUMBER_TEXT_SIZE * CHARACTER_ASPECT + 2.0 * NUMBER_PADDING
+        number_width(most)
     });
     // The rows are as wide as the longest line, and at least the pane.
     let widest = computed(move || {
@@ -170,7 +150,6 @@ fn list(diff: Memo<Option<Rc<Diff>>>, staging: Option<Store>) -> AnyElement {
             + widest.get() as f32 * CODE_TEXT_SIZE * CHARACTER_ASPECT
             + CODE_PADDING
     });
-    let viewport = signal(Size::new(px(0.0), px(0.0)));
     let side = computed(move || {
         let side = diff.with(|diff| diff.as_ref().and_then(|diff| diff.side));
         side.filter(|_| staging.is_some())
@@ -190,29 +169,15 @@ fn list(diff: Memo<Option<Rc<Diff>>>, staging: Option<Store>) -> AnyElement {
         .drive(virtual_list(count, move |at| row(sheet, at)))
         .element_ref(&rows)
         .estimated_item_size(ROW)
-        .label("Diff")
-        .flex_1()
-        .min_h(px(0.0));
-    let body = view()
-        .w(move || px(viewport.get().width.0.max(content_width.get())))
-        .h(move || px(viewport.get().height.0))
-        .flex_col()
-        .child(list);
+        .label("Diff");
     let area = scroll
-        .watch(view().flex_1().min_h(px(0.0)).min_w(px(0.0)))
-        .relative()
-        .test_id("diff-lines")
-        .on_layout(move |bounds: &Bounds<Points>| viewport.set(bounds.size))
-        .child(
-            nsh_core::prelude::scroll()
-                .horizontal()
-                .absolute()
-                .inset_0()
-                .scroll_value(&sheet.scrolled)
-                .child(body),
+        .sideways(
+            list,
+            move || content_width.get(),
+            &sheet.scrolled,
+            "Scroll the diff",
         )
-        // Beside the rows, at the pane's edge whatever the sideways scroll.
-        .child(scroll.scrollbar("Scroll the diff"));
+        .test_id("diff-lines");
     match (staging, sheet.menu) {
         (Some(store), Some(menu)) => menu
             .around(area, scroll, move |row| line_menu(sheet, store, row))
@@ -443,39 +408,57 @@ fn row(sheet: Sheet, at: Position) -> View {
         None => gutter,
     };
     // The line's own text, not a copy of it: a row is given another line
-    // at every step of a scroll.
-    let code = text(move || {
+    // at every step of a scroll. A line edited in place is cut around the
+    // words that changed: those pieces are copies, of a short line (the
+    // long ones are not compared word by word).
+    let pieces = computed(move || {
         shown.with(|line| {
-            let Some(line) = line.as_ref() else {
-                return SharedString::default();
-            };
-            let fits =
-                line.text.len() <= MOST_COLUMNS || line.text.chars().nth(MOST_COLUMNS).is_none();
-            if fits {
-                SharedString::from(line.text.clone())
-            } else {
-                let mut cut: String = line.text.chars().take(MOST_COLUMNS).collect();
-                cut.push('…');
-                SharedString::from(cut)
+            let mut pieces: [SharedString; 2 * MOST_MARKS + 1] = Default::default();
+            match line.as_ref() {
+                Some(line) if line.marks.is_some() => {
+                    for (piece, part) in pieces.iter_mut().zip(line.pieces()) {
+                        if !part.is_empty() {
+                            *piece = SharedString::from(part.to_owned());
+                        }
+                    }
+                }
+                Some(line) => pieces[0] = clipped(&line.text),
+                None => {}
             }
+            pieces
         })
-    })
-    .flex_none()
-    .pr(px(CODE_PADDING))
-    .number_of_lines(1)
-    .text_size(move || {
-        px(if is_hunk() {
-            HUNK_TEXT_SIZE
-        } else {
-            CODE_TEXT_SIZE
-        })
-    })
-    .line_height(LineHeight::Points(ROW))
-    .text_color(move || match kind() {
-        Some(LineKind::Hunk) => theme::TEXT_MUTED.get(),
-        Some(LineKind::Note) => theme::TEXT_FAINT.get(),
-        _ => theme::TEXT.get(),
     });
+    let piece = move |at: usize| move || pieces.with(|pieces| pieces[at].clone());
+    let word_tint = move || match kind() {
+        Some(LineKind::Added) => theme::ADDED.opacity(WORD_TINT).get(),
+        Some(LineKind::Removed) => theme::REMOVED.opacity(WORD_TINT).get(),
+        _ => AdaptiveColor::TRANSPARENT,
+    };
+    let code = text(piece(0))
+        .flex_none()
+        .pr(px(CODE_PADDING))
+        .number_of_lines(1)
+        .text_size(move || {
+            px(if is_hunk() {
+                HUNK_TEXT_SIZE
+            } else {
+                CODE_TEXT_SIZE
+            })
+        })
+        .line_height(LineHeight::Points(ROW))
+        .text_color(move || match kind() {
+            Some(LineKind::Hunk) => theme::TEXT_MUTED.get(),
+            Some(LineKind::Note) => theme::TEXT_FAINT.get(),
+            _ => theme::TEXT.get(),
+        })
+        .children((1..=2 * MOST_MARKS).map(|at| {
+            let span = text(piece(at));
+            if at % 2 == 1 {
+                span.bg(word_tint)
+            } else {
+                span
+            }
+        }));
 
     let row = view()
         .h(ROW)
@@ -503,17 +486,5 @@ fn row(sheet: Sheet, at: Position) -> View {
     match sheet.menu {
         Some(menu) => menu.touch(row, at),
         None => row,
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::columns;
-
-    #[test]
-    fn wide_characters_take_two_columns() {
-        assert_eq!(columns("let x = 1;"), 10);
-        assert_eq!(columns("日本語"), 6);
-        assert_eq!(columns(""), 0);
     }
 }

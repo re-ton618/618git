@@ -13,6 +13,95 @@ const FORMAT: &str = "--pretty=format:%H%x1f%P%x1f%an%x1f%ae%x1f%at%x1f%ad%x1f%s
 /// `%ad` in the user's own time zone, to the minute.
 const DATE: &str = "--date=format-local:%Y-%m-%d %H:%M";
 
+/// What narrows the history, as its search field says it.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub(crate) struct LogFilter {
+    /// `branch:` — the revisions listed instead of what is checked out.
+    pub branches: Vec<String>,
+    /// `author:` — a part of the author's name or address.
+    pub authors: Vec<String>,
+    /// `after:` and `before:` — dates as Git reads them; the last of each
+    /// wins.
+    pub after: Option<String>,
+    pub before: Option<String>,
+    /// `path:` — files or folders, from the root, as they are written.
+    pub paths: Vec<String>,
+    /// Everything else, a term each: a commit's message has them all.
+    pub text: Vec<String>,
+}
+
+impl LogFilter {
+    /// `query` read as search terms: `key:value` for a known key, else
+    /// text. A `"` begins or ends a part in which spaces do not split.
+    pub(crate) fn parse(query: &str) -> Self {
+        let mut filter = Self::default();
+        for token in tokens(query) {
+            let term = token.split_once(':').filter(|(_, value)| !value.is_empty());
+            let Some((key, value)) = term else {
+                filter.text.push(token);
+                continue;
+            };
+            let value = value.to_owned();
+            match key.to_ascii_lowercase().as_str() {
+                "branch" => filter.branches.push(value),
+                "author" => filter.authors.push(value),
+                "after" => filter.after = Some(value),
+                "before" => filter.before = Some(value),
+                "path" => filter.paths.push(value),
+                _ => filter.text.push(token),
+            }
+        }
+        filter
+    }
+
+    /// It asks for nothing: the history of what is checked out.
+    pub(crate) fn is_empty(&self) -> bool {
+        *self == Self::default()
+    }
+
+    /// It leaves commits out (anything but `branches` does): their parents
+    /// may be missing from the list.
+    pub(crate) fn narrows(&self) -> bool {
+        !(self.authors.is_empty()
+            && self.after.is_none()
+            && self.before.is_none()
+            && self.paths.is_empty()
+            && self.text.is_empty())
+    }
+
+    /// One search term, quoted when its value has whitespace:
+    /// `path:"a b.rs"`.
+    pub(crate) fn term(key: &str, value: &str) -> String {
+        if value.contains(char::is_whitespace) {
+            format!("{key}:\"{value}\"")
+        } else {
+            format!("{key}:{value}")
+        }
+    }
+}
+
+/// The terms of a search: split on whitespace outside quotes, the quotes
+/// dropped.
+fn tokens(query: &str) -> Vec<String> {
+    let mut tokens = Vec::new();
+    let (mut token, mut quoted) = (String::new(), false);
+    for letter in query.chars() {
+        if letter == '"' {
+            quoted = !quoted;
+        } else if letter.is_whitespace() && !quoted {
+            if !token.is_empty() {
+                tokens.push(std::mem::take(&mut token));
+            }
+        } else {
+            token.push(letter);
+        }
+    }
+    if !token.is_empty() {
+        tokens.push(token);
+    }
+    tokens
+}
+
 /// A commit, as a line of the history shows it.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub(crate) struct Commit {
@@ -27,12 +116,14 @@ pub(crate) struct Commit {
     pub summary: String,
     /// The branches and tags on it.
     pub refs: Vec<String>,
+    /// The tags among them.
+    pub tags: Vec<String>,
 }
 
 impl Commit {
     /// Its id as it is usually written: the first seven characters.
     pub(crate) fn short_id(&self) -> &str {
-        self.id.get(..7).unwrap_or(&self.id)
+        super::short_id(&self.id)
     }
 
     fn parse(record: &str) -> Option<Self> {
@@ -43,13 +134,18 @@ impl Commit {
         let (author, email) = (fields.next()?.to_owned(), fields.next()?.to_owned());
         let time = fields.next()?.parse().unwrap_or(0);
         let (date, summary) = (fields.next()?.to_owned(), fields.next()?.to_owned());
+        let mut tags = Vec::new();
         let refs = fields
             .next()
             .unwrap_or("")
             .split(", ")
             .filter_map(|name| {
                 let name = name.strip_prefix("HEAD -> ").unwrap_or(name);
-                let name = name.strip_prefix("tag: ").unwrap_or(name);
+                let tag = name.strip_prefix("tag: ");
+                if let Some(tag) = tag {
+                    tags.push(tag.to_owned());
+                }
+                let name = tag.unwrap_or(name);
                 (!name.is_empty() && name != "HEAD").then(|| name.to_owned())
             })
             .collect();
@@ -62,6 +158,7 @@ impl Commit {
             date,
             summary,
             refs,
+            tags,
         })
     }
 }
@@ -149,16 +246,51 @@ fn parse_files(output: &str) -> Vec<CommitFile> {
 }
 
 impl Repo {
-    /// Up to `limit` commits reachable from what is checked out, the
-    /// newest first, after the first `skip`. A branch with no commit yet
-    /// has none.
-    pub(crate) fn log(&self, skip: usize, limit: usize) -> Result<Vec<Commit>> {
-        let (skip, limit) = (format!("--skip={skip}"), format!("--max-count={limit}"));
-        let output = run::run(
-            self.root(),
-            &["log", "-z", FORMAT, DATE, &skip, &limit],
-            None,
-        )?;
+    /// Up to `limit` commits reachable from what is checked out (or from
+    /// the filter's branches) that the filter keeps, after the first
+    /// `skip`. Where it keeps them all, parents come after all their
+    /// children, as the graph needs them; a search that leaves commits out
+    /// has no graph, and is not made to wait for that order. A branch with
+    /// no commit yet has none.
+    pub(crate) fn log(&self, filter: &LogFilter, skip: usize, limit: usize) -> Result<Vec<Commit>> {
+        let mut args: Vec<String> = vec![
+            "log".to_owned(),
+            "-z".to_owned(),
+            FORMAT.to_owned(),
+            DATE.to_owned(),
+            format!("--skip={skip}"),
+            format!("--max-count={limit}"),
+        ];
+        if !filter.narrows() {
+            args.push("--topo-order".to_owned());
+        }
+        if !filter.authors.is_empty() || !filter.text.is_empty() {
+            args.extend(["-i", "--fixed-strings", "--all-match"].map(str::to_owned));
+        }
+        args.extend(
+            filter
+                .authors
+                .iter()
+                .map(|author| format!("--author={author}")),
+        );
+        args.extend(filter.text.iter().map(|term| format!("--grep={term}")));
+        args.extend(filter.after.iter().map(|after| format!("--since={after}")));
+        args.extend(
+            filter
+                .before
+                .iter()
+                .map(|before| format!("--until={before}")),
+        );
+        // A single file is followed through its renames.
+        if filter.paths.len() == 1 {
+            args.push("--follow".to_owned());
+        }
+        args.push("--end-of-options".to_owned());
+        args.extend(filter.branches.iter().cloned());
+        args.push("--".to_owned());
+        args.extend(filter.paths.iter().cloned());
+        let args: Vec<&str> = args.iter().map(String::as_str).collect();
+        let output = run::run(self.root(), &args, None)?;
         if output.code != 0 {
             let unborn = output.stderr.contains("does not have any commits yet");
             return if unborn {
@@ -307,7 +439,29 @@ mod tests {
         assert_eq!(commit.time, 1_765_000_000);
         assert_eq!(commit.summary, "feat: add the engine");
         assert_eq!(commit.refs, ["main", "origin/main", "v0.1.0"]);
+        assert_eq!(commit.tags, ["v0.1.0"]);
         assert_eq!(Commit::parse(""), None);
+    }
+
+    #[test]
+    fn a_search_reads_as_its_terms() {
+        let filter = LogFilter::parse(
+            r#"fix  author:"Ada L" after:2026-01-01 path:src/a.rs branch:origin/main "a crash" before:yesterday nope:x"#,
+        );
+        assert_eq!(filter.branches, ["origin/main"]);
+        assert_eq!(filter.authors, ["Ada L"]);
+        assert_eq!(filter.after.as_deref(), Some("2026-01-01"));
+        assert_eq!(filter.before.as_deref(), Some("yesterday"));
+        assert_eq!(filter.paths, ["src/a.rs"]);
+        assert_eq!(filter.text, ["fix", "a crash", "nope:x"]);
+        assert!(LogFilter::parse("").is_empty());
+        assert!(LogFilter::parse("  ").is_empty());
+        assert!(!LogFilter::parse("branch:x").narrows());
+        assert!(LogFilter::parse("x").narrows());
+        // A key with nothing after it is text.
+        assert_eq!(LogFilter::parse("Author:").text, ["Author:"]);
+        assert_eq!(LogFilter::term("path", "a b.rs"), r#"path:"a b.rs""#);
+        assert_eq!(LogFilter::term("path", "a.rs"), "path:a.rs");
     }
 
     #[test]

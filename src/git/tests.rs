@@ -132,7 +132,7 @@ fn a_new_repository_stages_and_commits_its_first_files() {
     let status = repo.status().unwrap();
     assert_eq!(status.head, Head::Unborn("main".to_owned()));
     assert!(status.files.is_empty());
-    assert!(repo.log(0, PAGE).unwrap().is_empty());
+    assert!(repo.log(&LogFilter::default(), 0, PAGE).unwrap().is_empty());
 
     write(&repo, "a.txt", "a\n");
     write(&repo, "dir/b.txt", "b\n");
@@ -167,7 +167,7 @@ fn a_new_repository_stages_and_commits_its_first_files() {
     let status = repo.status().unwrap();
     assert_eq!(status.head, Head::Branch("main".to_owned()));
     assert!(status.files.is_empty());
-    let log = repo.log(0, PAGE).unwrap();
+    let log = repo.log(&LogFilter::default(), 0, PAGE).unwrap();
     assert_eq!(log.len(), 1);
     assert_eq!(log[0].summary, "First");
     assert_eq!(log[0].author, "Test");
@@ -274,7 +274,7 @@ fn a_staged_rename_shows_both_paths_and_discards_whole() {
     assert_eq!(status.files[0].orig_path.as_deref(), Some("README.md"));
 
     repo.commit("Rename the guide", "", None).unwrap();
-    let log = repo.log(0, PAGE).unwrap();
+    let log = repo.log(&LogFilter::default(), 0, PAGE).unwrap();
     let detail = repo.commit_detail(&log[0]).unwrap();
     assert_eq!(detail.files.len(), 1);
     assert_eq!(detail.files[0].kind, ChangeKind::Renamed);
@@ -296,7 +296,7 @@ fn a_commit_needs_a_summary_and_something_staged() {
         "A commit needs a summary."
     );
     assert!(repo.commit("Nothing", "", None).is_err());
-    assert_eq!(repo.log(0, PAGE).unwrap().len(), 1);
+    assert_eq!(repo.log(&LogFilter::default(), 0, PAGE).unwrap().len(), 1);
 }
 
 #[test]
@@ -307,7 +307,7 @@ fn the_history_pages_and_a_commit_shows_what_it_changed() {
         repo.stage_all().unwrap();
         repo.commit(&format!("Round {round}"), "", None).unwrap();
     }
-    let all = repo.log(0, PAGE).unwrap();
+    let all = repo.log(&LogFilter::default(), 0, PAGE).unwrap();
     assert_eq!(all.len(), 6);
     assert_eq!(all[0].summary, "Round 4");
     assert_eq!(all[5].summary, "Initial commit");
@@ -315,10 +315,10 @@ fn the_history_pages_and_a_commit_shows_what_it_changed() {
     assert!(all[5].parents.is_empty());
     assert!(!all[0].date.is_empty() && all[0].time > 0);
 
-    let page = repo.log(2, 2).unwrap();
+    let page = repo.log(&LogFilter::default(), 2, 2).unwrap();
     let summaries: Vec<&str> = page.iter().map(|commit| commit.summary.as_str()).collect();
     assert_eq!(summaries, ["Round 2", "Round 1"]);
-    assert!(repo.log(6, PAGE).unwrap().is_empty());
+    assert!(repo.log(&LogFilter::default(), 6, PAGE).unwrap().is_empty());
 
     let detail = repo.commit_detail(&all[0]).unwrap();
     assert_eq!(detail.files.len(), 1);
@@ -397,5 +397,8 @@ fn a_branch_publishes_pushes_and_pulls_through_its_remote() {
     repo.pull().unwrap();
     assert_eq!(repo.status().unwrap().behind, 0);
     assert!(repo.absolute("theirs.txt").exists());
-    assert_eq!(repo.log(0, PAGE).unwrap()[0].summary, "Theirs");
+    assert_eq!(
+        repo.log(&LogFilter::default(), 0, PAGE).unwrap()[0].summary,
+        "Theirs"
+    );
 }

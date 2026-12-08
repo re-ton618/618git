@@ -9,7 +9,7 @@ use nsh_engine::EngineConfig;
 use nsh_testing::{Headless, MemoryStorage};
 
 use crate::git::{
-    LineKind, PAGE, Repo, Side, Staged,
+    LineKind, LogFilter, PAGE, Repo, Side, Staged,
     tests::{git, init, many_commits, seeded, write},
 };
 
@@ -90,6 +90,33 @@ fn a_repository_opens_by_its_path_and_lists_its_changes() {
 }
 
 #[test]
+fn a_changed_word_is_marked_in_its_line() {
+    let (_dir, repo) = seeded();
+    write(
+        &repo,
+        "src/main.rs",
+        "fn main() {\n    println!(\"two\");\n}\n",
+    );
+    let mut app = start(Some(repo.root()));
+    app.wait_for("label:src/main.rs, modified").unwrap();
+    app.press("label:src/main.rs, modified").unwrap();
+    app.wait_for("text:/println!\\(\"two\"\\);/").unwrap();
+
+    // The word each line has that the other has not sits on a tint of its
+    // own; the rest of the code does not.
+    let marked = |word: &str| {
+        let style = app
+            .screen()
+            .span_style(&format!("id:diff >> text:{word}"))
+            .unwrap();
+        style.background.is_some()
+    };
+    assert!(marked("two"));
+    assert!(marked("one"));
+    assert!(!marked("main"));
+}
+
+#[test]
 fn changes_are_staged_and_committed() {
     let (_dir, repo) = seeded();
     write(&repo, "src/main.rs", "fn main() {}\n");
@@ -113,7 +140,7 @@ fn changes_are_staged_and_committed() {
     app.press("id:commit").unwrap();
     app.wait_for("No local changes.").unwrap();
     app.wait_for("Committed “Tidy up”.").unwrap();
-    let log = repo.log(0, PAGE).unwrap();
+    let log = repo.log(&LogFilter::default(), 0, PAGE).unwrap();
     assert_eq!(log[0].summary, "Tidy up");
     assert_eq!(log.len(), 2);
     assert!(repo.status().unwrap().files.is_empty());
@@ -221,6 +248,39 @@ fn the_history_lists_the_commits_and_opens_the_newest() {
     app.press("label:Commit Initial commit").unwrap();
     app.wait_for("README.md").unwrap();
     app.wait_for("# Demo").unwrap();
+}
+
+#[test]
+fn the_history_is_searched_from_its_field() {
+    let (_dir, repo) = seeded();
+    write(&repo, "src/main.rs", "fn main() {}\n");
+    repo.stage_all().unwrap();
+    repo.commit("Empty the main function", "", None).unwrap();
+
+    let mut app = start(Some(repo.root()));
+    app.wait_for("id:changes").unwrap();
+    app.press("id:tab-history").unwrap();
+    app.wait_for("label:Commit Empty the main function")
+        .unwrap();
+
+    // Only the first commit touched README.md.
+    app.type_text("id:history-search", "path:README.md")
+        .unwrap();
+    app.submit("id:history-search").unwrap();
+    app.wait_for_gone("label:Commit Empty the main function", nsh_testing::WAIT)
+        .unwrap();
+    app.wait_for("label:Commit Initial commit").unwrap();
+
+    // Nobody made any.
+    app.clear("id:history-search").unwrap();
+    app.type_text("id:history-search", "author:nobody").unwrap();
+    app.submit("id:history-search").unwrap();
+    app.wait_for("No commit matches.").unwrap();
+
+    // Cleared, every commit is back.
+    app.press("id:history-search-clear").unwrap();
+    app.wait_for("label:Commit Empty the main function")
+        .unwrap();
 }
 
 /// Presses the view `selector` names once it takes presses: the controls
@@ -565,6 +625,10 @@ fn the_menus_of_a_diff_and_of_the_history_are_about_the_row_asked_on() {
     })
     .unwrap();
     // A line that is no change has only what it can do.
+    // Once the diff has been read again: asked before, the menu would be
+    // about the rows that are being replaced.
+    app.wait_for_gone("label:Pick added line 4 to stage", nsh_testing::WAIT)
+        .unwrap();
     app.right_click("text:/^fn main\\(\\) \\{$/").unwrap();
     app.wait_for("Copy line").unwrap();
     assert!(app.shows("Stage hunk"));
@@ -728,7 +792,7 @@ fn the_last_commit_is_amended_and_undone_from_the_commit_form() {
     app.press("id:commit").unwrap();
     app.wait_for("Amended the last commit: “Add notes for later”.")
         .unwrap();
-    let log = repo.log(0, PAGE).unwrap();
+    let log = repo.log(&LogFilter::default(), 0, PAGE).unwrap();
     assert_eq!(log.len(), 2);
     assert_eq!(log[0].summary, "Add notes for later");
     // What was being written before is back in the form, and amending is
@@ -741,12 +805,15 @@ fn the_last_commit_is_amended_and_undone_from_the_commit_form() {
     app.press("id:undo-commit").unwrap();
     app.wait_for("Undid “Add notes for later”: its changes are staged again.")
         .unwrap();
-    assert_eq!(repo.log(0, PAGE).unwrap().len(), 1);
+    assert_eq!(repo.log(&LogFilter::default(), 0, PAGE).unwrap().len(), 1);
     assert_eq!(repo.status().unwrap().staged_count(), 1);
     app.wait_for("Commit 1 file to main").unwrap();
     app.press("id:commit").unwrap();
     app.wait_for("Committed “Add notes for later”.").unwrap();
-    assert_eq!(repo.log(0, PAGE).unwrap()[0].summary, "Add notes for later");
+    assert_eq!(
+        repo.log(&LogFilter::default(), 0, PAGE).unwrap()[0].summary,
+        "Add notes for later"
+    );
 }
 
 #[test]
@@ -773,7 +840,7 @@ fn a_pushed_commit_is_neither_amended_nor_undone() {
     app.wait_for("Stage changes to commit").unwrap();
     assert!(app.press("id:amend").is_err());
     assert!(app.press("id:undo-commit").is_err());
-    assert_eq!(repo.log(0, PAGE).unwrap().len(), 1);
+    assert_eq!(repo.log(&LogFilter::default(), 0, PAGE).unwrap().len(), 1);
 }
 
 #[test]
@@ -802,7 +869,9 @@ fn a_repository_is_cloned_from_the_entry_form() {
     app.type_text("id:clone-folder", &parent.path().to_string_lossy())
         .unwrap();
     app.press("id:clone").unwrap();
-    app.wait_for("text:/does not appear to be a git repository\\.$/")
+    // Git before 2.5x said a path that names nothing "does not appear to be
+    // a git repository"; later ones, that it "does not exist".
+    app.wait_for("text:/(does not appear to be a git repository|does not exist)\\.$/")
         .unwrap();
     assert_eq!(std::fs::read_dir(parent.path()).unwrap().count(), 0);
 
@@ -814,7 +883,7 @@ fn a_repository_is_cloned_from_the_entry_form() {
     app.wait_for("label:Branch, main").unwrap();
     let name = remote.path().file_name().unwrap().to_string_lossy();
     let cloned = Repo::open(&parent.path().join(&*name)).unwrap();
-    assert_eq!(cloned.log(0, PAGE).unwrap().len(), 1);
+    assert_eq!(cloned.log(&LogFilter::default(), 0, PAGE).unwrap().len(), 1);
     assert!(app.shows(&cloned.name()));
     // It came with its remote: the next step is to fetch from it.
     app.wait_for("label:Fetch origin").unwrap();
@@ -961,8 +1030,11 @@ fn a_branch_merges_in_from_the_panel() {
     app.wait_for("Merged feature into main.").unwrap();
     app.wait_for_gone("id:branches", nsh_testing::WAIT).unwrap();
     assert!(repo.absolute("feature.txt").exists());
-    assert_eq!(repo.log(0, PAGE).unwrap()[0].summary, "Feature");
-    assert!(repo.merging().unwrap().is_none());
+    assert_eq!(
+        repo.log(&LogFilter::default(), 0, PAGE).unwrap()[0].summary,
+        "Feature"
+    );
+    assert!(repo.operation().unwrap().is_none());
 }
 
 #[test]
@@ -976,7 +1048,7 @@ fn a_merge_in_conflict_is_said_and_concluded_by_a_commit() {
 
     // It stops: the strip that stays says so, the file shows in conflict,
     // and the commit waits for it.
-    app.wait_for("id:merging").unwrap();
+    app.wait_for("id:operation").unwrap();
     app.wait_for(
         "Merging other: 1 file in conflict. Settle each in its file, stage it, then commit.",
     )
@@ -997,13 +1069,14 @@ fn a_merge_in_conflict_is_said_and_concluded_by_a_commit() {
     app.wait_for("Commit the merge").unwrap();
     press_when_ready(&mut app, "id:commit");
     app.wait_for("Committed “Merge branch 'other'”.").unwrap();
-    app.wait_for_gone("id:merging", nsh_testing::WAIT).unwrap();
+    app.wait_for_gone("id:operation", nsh_testing::WAIT)
+        .unwrap();
     let last = repo.last_commit().unwrap().unwrap();
     assert_eq!(
         (last.parents, last.summary.as_str()),
         (2, "Merge branch 'other'")
     );
-    assert!(repo.merging().unwrap().is_none());
+    assert!(repo.operation().unwrap().is_none());
     // The merge commit is neither amended nor undone.
     app.wait_for("merge commit").unwrap();
 }
@@ -1017,20 +1090,195 @@ fn a_merge_in_progress_found_on_opening_is_given_up_after_asking() {
         crate::git::Merged::Conflicted(_)
     ));
     let mut app = start(Some(repo.root()));
-    app.wait_for("id:merging").unwrap();
+    app.wait_for("id:operation").unwrap();
     app.wait_for("label:README.md, in conflict").unwrap();
 
     // The first press asks, the second does it.
-    app.press("id:merge-abort").unwrap();
+    app.press("id:operation-abort").unwrap();
     app.wait_for("Abort?").unwrap();
-    assert!(repo.merging().unwrap().is_some());
-    app.press("id:merge-abort").unwrap();
+    assert!(repo.operation().unwrap().is_some());
+    app.press("id:operation-abort").unwrap();
     app.wait_for("Gave the merge up: everything is as it was before it.")
         .unwrap();
-    app.wait_for_gone("id:merging", nsh_testing::WAIT).unwrap();
+    app.wait_for_gone("id:operation", nsh_testing::WAIT)
+        .unwrap();
     app.wait_for("No local changes.").unwrap();
-    assert!(repo.merging().unwrap().is_none());
-    assert_eq!(repo.log(0, PAGE).unwrap()[0].summary, "Ours");
+    assert!(repo.operation().unwrap().is_none());
+    assert_eq!(
+        repo.log(&LogFilter::default(), 0, PAGE).unwrap()[0].summary,
+        "Ours"
+    );
+}
+
+#[test]
+fn a_file_is_blamed_and_its_history_listed() {
+    let (_dir, repo) = seeded();
+    write(&repo, "src/main.rs", "fn main() {}\n");
+    repo.stage_all().unwrap();
+    repo.commit("Empty the main function", "", None).unwrap();
+    write(&repo, "README.md", "# Retitled\n");
+    repo.stage_all().unwrap();
+    repo.commit("Retitle", "", None).unwrap();
+    write(&repo, "src/main.rs", "fn main() {\n    run();\n}\n");
+
+    // The blame of a commit's file: a press on a line's commit opens it,
+    // with its diff.
+    let mut app = start(Some(repo.root()));
+    app.wait_for("id:changes").unwrap();
+    app.press("id:tab-history").unwrap();
+    app.wait_for("label:Commit Initial commit").unwrap();
+    app.press("label:Commit Initial commit").unwrap();
+    app.wait_for("# Demo").unwrap();
+    app.press("id:view-blame").unwrap();
+    app.wait_for("id:blame-lines").unwrap();
+    app.wait_for("text:/^[0-9a-f]{7} Test /").unwrap();
+    app.press("label:Line 1, Initial commit").unwrap();
+    app.wait_for("id:commit-header").unwrap();
+    app.wait_for_gone("id:blame-lines", nsh_testing::WAIT)
+        .unwrap();
+
+    // The history of a changed file: the commits that changed it, only.
+    app.press("id:tab-changes").unwrap();
+    app.wait_for("label:src/main.rs, modified").unwrap();
+    app.right_click("label:src/main.rs, modified").unwrap();
+    app.wait_for("File history").unwrap();
+    app.press("File history").unwrap();
+    app.wait_for("label:Commit Empty the main function")
+        .unwrap();
+    app.wait_for("label:Commit Initial commit").unwrap();
+    app.wait_for_gone("label:Commit Retitle", nsh_testing::WAIT)
+        .unwrap();
+}
+
+#[test]
+fn a_commit_of_another_branch_is_cherry_picked_from_the_history() {
+    let (_dir, repo) = diverged();
+    let mut app = start(Some(repo.root()));
+    app.wait_for("id:changes").unwrap();
+    app.press("id:tab-history").unwrap();
+    app.wait_for("label:Commit Ours").unwrap();
+    app.type_text("id:history-search", "branch:other").unwrap();
+    app.submit("id:history-search").unwrap();
+    app.wait_for("label:Commit Theirs").unwrap();
+
+    // It stops in conflict: the strip says so, and its Continue waits for
+    // the conflict to be settled.
+    app.right_click("label:Commit Theirs").unwrap();
+    app.wait_for("Cherry-pick onto main").unwrap();
+    app.press("Cherry-pick onto main").unwrap();
+    app.wait_for("id:operation").unwrap();
+    app.wait_for("text:/^Cherry-picking [0-9a-f]+ Theirs: 1 file in conflict/")
+        .unwrap();
+    assert!(app.press("id:operation-continue").is_err());
+
+    write(&repo, "README.md", "# Ours and theirs\n");
+    press_when_ready(&mut app, "label:Stage README.md");
+    press_when_ready(&mut app, "id:operation-continue");
+    app.wait_for("Finished the cherry-pick.").unwrap();
+    app.wait_for_gone("id:operation", nsh_testing::WAIT)
+        .unwrap();
+    assert!(repo.operation().unwrap().is_none());
+    let top = repo.log(&LogFilter::default(), 0, 1).unwrap();
+    assert_eq!(top[0].summary, "Theirs");
+}
+
+#[test]
+fn a_commit_is_tagged_from_the_history() {
+    let (_dir, repo) = seeded();
+    let mut app = start(Some(repo.root()));
+    app.wait_for("id:changes").unwrap();
+    app.press("id:tab-history").unwrap();
+    app.wait_for("label:Commit Initial commit").unwrap();
+    app.right_click("label:Commit Initial commit").unwrap();
+    app.wait_for("Tag…").unwrap();
+    app.press("Tag…").unwrap();
+    app.wait_for("id:tag-entry").unwrap();
+    app.type_text("id:tag-name", "v1").unwrap();
+    press_when_ready(&mut app, "id:tag-create");
+    app.wait_for("text:/^Tagged [0-9a-f]{7} as v1\\.$/")
+        .unwrap();
+    app.wait_for_gone("id:tag-entry", nsh_testing::WAIT)
+        .unwrap();
+    // The line of the commit names its tag beside its branch.
+    app.wait_for("main, v1").unwrap();
+}
+
+#[test]
+fn a_tag_on_a_commit_far_down_the_history_shows_on_its_line() {
+    let (_dir, repo) = seeded();
+    many_commits(&repo, 400);
+    let mut app = start(Some(repo.root()));
+    app.wait_for("id:changes").unwrap();
+    app.press("id:tab-history").unwrap();
+    app.wait_for("label:Commit Commit 400").unwrap();
+
+    // Past the first 300 commits read: the wheel turns until the next
+    // page has come and the rows go on.
+    wheel_rows(&mut app, "id:history-list", 290.0, 41.0);
+    for _ in 0..100 {
+        wheel_rows(&mut app, "id:history-list", 10.0, 41.0);
+        if app.shows("Commit 60") {
+            break;
+        }
+        app.wait(std::time::Duration::from_millis(50)).unwrap();
+    }
+    app.wait_for("label:Commit Commit 60").unwrap();
+
+    app.right_click("label:Commit Commit 60").unwrap();
+    app.wait_for("Tag…").unwrap();
+    app.press("Tag…").unwrap();
+    app.wait_for("id:tag-entry").unwrap();
+    app.type_text("id:tag-name", "deep-tag").unwrap();
+    press_when_ready(&mut app, "id:tag-create");
+    app.wait_for("text:/^Tagged [0-9a-f]{7} as deep-tag\\.$/")
+        .unwrap();
+    // The commit's line names it, though the first page is as it was.
+    app.wait_for("text:/^deep-tag$/").unwrap();
+    assert!(app.shows("Commit 60"));
+}
+
+#[test]
+fn a_new_file_has_no_blame_and_says_so() {
+    let (_dir, repo) = seeded();
+    write(&repo, "notes.txt", "n\n");
+    let mut app = start(Some(repo.root()));
+    app.wait_for("label:notes.txt, new").unwrap();
+    app.press("label:notes.txt, new").unwrap();
+    app.press("id:view-blame").unwrap();
+    app.wait_for("This file is new: none of its lines is committed yet.")
+        .unwrap();
+    assert!(!app.shows("Reading the blame…"));
+}
+
+#[test]
+fn a_rebase_found_stopped_is_skipped_after_asking() {
+    let (_dir, repo) = diverged();
+    git(repo.root(), &["checkout", "--quiet", "other"]);
+    let rebased = std::process::Command::new("git")
+        .current_dir(repo.root())
+        .args(["-c", "rerere.enabled=false", "rebase", "main"])
+        .env("GIT_EDITOR", "true")
+        .output()
+        .unwrap();
+    assert!(!rebased.status.success(), "the rebase did not stop");
+
+    let mut app = start(Some(repo.root()));
+    app.wait_for("id:operation").unwrap();
+    app.wait_for("text:/^Rebasing other, commit 1 of 1: 1 file in conflict/")
+        .unwrap();
+    // The rebase makes its commits itself.
+    app.wait_for("Rebase in progress").unwrap();
+
+    // The first press asks, the second does it.
+    app.press("id:operation-skip").unwrap();
+    app.wait_for("Skip?").unwrap();
+    assert!(repo.operation().unwrap().is_some());
+    app.press("id:operation-skip").unwrap();
+    app.wait_for("Skipped the commit: the rebase is finished.")
+        .unwrap();
+    app.wait_for_gone("id:operation", nsh_testing::WAIT)
+        .unwrap();
+    assert!(repo.operation().unwrap().is_none());
 }
 
 #[test]

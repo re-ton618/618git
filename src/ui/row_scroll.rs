@@ -27,7 +27,7 @@ use std::{
 
 use nsh_core::{
     AccessibilityActionDef, AccessibilityValue,
-    element::{Owner, Spawned},
+    element::{AnimatedValue, Owner, Spawned},
     keymap::When,
     prelude::*,
     scroll::KEY_LINE,
@@ -230,6 +230,41 @@ impl RowScroll {
         self.bind_keys();
         area.on_mouse_enter(move |_: &MouseEvent| self.hovered.set(true))
             .on_mouse_leave(move |_: &MouseEvent| self.hovered.set(false))
+    }
+
+    /// `list` (already [driven](Self::drive)) in an area the platform
+    /// scrolls sideways once `content_width` points is wider than it, under
+    /// this offset's bar named `label`. `scrolled` is the sideways offset:
+    /// what must stay at the area's left edge binds to it.
+    pub(crate) fn sideways(
+        self,
+        list: VirtualList,
+        content_width: impl Fn() -> f32 + 'static,
+        scrolled: &AnimatedValue,
+        label: &'static str,
+    ) -> View {
+        let viewport = signal(Size::new(px(0.0), px(0.0)));
+        // The rows are as wide as the widest of them, and at least the
+        // area.
+        let body = view()
+            .w(move || px(viewport.get().width.0.max(content_width())))
+            .h(move || px(viewport.get().height.0))
+            .flex_col()
+            .child(list.flex_1().min_h(px(0.0)));
+        self.watch(view().flex_1().min_h(px(0.0)).min_w(px(0.0)))
+            .relative()
+            .on_layout(move |bounds: &Bounds<Points>| viewport.set(bounds.size))
+            .child(
+                nsh_core::prelude::scroll()
+                    .horizontal()
+                    .absolute()
+                    .inset_0()
+                    .scroll_value(scrolled)
+                    .child(body),
+            )
+            // Beside the rows, at the area's edge whatever the sideways
+            // scroll.
+            .child(self.scrollbar(label))
     }
 
     fn step(self, step: Step) {

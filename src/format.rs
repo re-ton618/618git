@@ -17,11 +17,11 @@ pub(crate) fn now() -> i64 {
 }
 
 /// How long before `now` the moment `then` was, in the largest unit that
-/// fits (`5m ago`, `3d ago`): a note at a line's far edge.
-pub(crate) fn ago(now: i64, then: i64) -> String {
+/// fits (`5m`, `3d`); nothing within the minute.
+fn passed(now: i64, then: i64) -> Option<String> {
     let passed = (now - then).max(0);
     let (count, unit) = match passed {
-        ..MINUTE => return "just now".to_owned(),
+        ..MINUTE => return None,
         MINUTE..HOUR => (passed / MINUTE, "m"),
         HOUR..DAY => (passed / HOUR, "h"),
         DAY..WEEK => (passed / DAY, "d"),
@@ -29,7 +29,26 @@ pub(crate) fn ago(now: i64, then: i64) -> String {
         MONTH..YEAR => (passed / MONTH, "mo"),
         _ => (passed / YEAR, "y"),
     };
-    format!("{count}{unit} ago")
+    Some(format!("{count}{unit}"))
+}
+
+/// How long ago `then` was (`5m ago`, `3d ago`): a note at a line's far
+/// edge.
+pub(crate) fn ago(now: i64, then: i64) -> String {
+    passed(now, then).map_or_else(|| "just now".to_owned(), |passed| format!("{passed} ago"))
+}
+
+/// How old what was made at `then` is (`5m`, `3d`): a column of ages.
+pub(crate) fn age(now: i64, then: i64) -> String {
+    passed(now, then).unwrap_or_else(|| "now".to_owned())
+}
+
+/// `text` with its first letter in upper case: a sentence's start.
+pub(crate) fn capitalized(text: &str) -> String {
+    let mut letters = text.chars();
+    letters.next().map_or_else(String::new, |first| {
+        first.to_uppercase().chain(letters).collect()
+    })
 }
 
 /// `count` of a thing, its name in the singular or with an `s`
@@ -61,6 +80,8 @@ mod tests {
         assert_eq!(said(2 * YEAR + DAY), "2y ago");
         // A clock that is behind the commit's.
         assert_eq!(ago(now, now + HOUR), "just now");
+        assert_eq!(age(now, now - 59), "now");
+        assert_eq!(age(now, now - 4 * MONTH), "4mo");
     }
 
     #[test]

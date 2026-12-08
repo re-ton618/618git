@@ -2,13 +2,14 @@
 //! there. For the Changes tab, the diff of the selected file. For the
 //! History tab, the opened commit: what it says, the files it changed, and
 //! the diff of the one picked among them. For the Stashes tab, the opened
-//! stash, which is a commit and shows as one.
+//! stash, which is a commit and shows as one. A file's diff can give way to
+//! its blame: who last changed each of its lines.
 
 use std::rc::Rc;
 
 use nsh_core::prelude::*;
 
-use super::{diff, parts};
+use super::{blame, diff, parts};
 use crate::{
     format,
     git::{CommitDetail, CommitFile, Side},
@@ -41,6 +42,8 @@ const LINE: Points = px(29.0);
 /// A cell of the choice between a file's two changes: both as wide as the
 /// longer name written out.
 const SIDE_WIDTH: Points = px(76.0);
+/// A cell of the choice between a file's diff and its blame.
+const VIEW_WIDTH: Points = px(60.0);
 
 pub(super) fn content(store: Store) -> View {
     let hidden_unless = move |tab: Tab| move || store.tab.get() != tab;
@@ -112,32 +115,77 @@ fn changes(store: Store) -> View {
         .child(
             parts::header()
                 .child(parts::header_title(title))
-                .child(picked_cells(store))
-                .child(side_cells(store))
-                // The picked lines' cells take the figures' room.
+                .child(view_cells(store, move || {
+                    store.selected.with(Option::is_some)
+                }))
+                // What is about the diff goes while the blame shows.
                 .child(
                     view()
                         .h_full()
                         .flex_none()
                         .flex_row()
-                        .style_when(
-                            move || store.picked.with(|picked| !picked.is_empty()),
-                            |style| style.hidden(),
-                        )
-                        .children(figures(state)),
+                        .style_when(move || store.blaming.get(), |style| style.hidden())
+                        .child(picked_cells(store))
+                        .child(side_cells(store))
+                        // The picked lines' cells take the figures' room.
+                        .child(
+                            view()
+                                .h_full()
+                                .flex_none()
+                                .flex_row()
+                                .style_when(
+                                    move || store.picked.with(|picked| !picked.is_empty()),
+                                    |style| style.hidden(),
+                                )
+                                .children(figures(state)),
+                        ),
                 ),
         )
-        .child(diff::pane(
-            state,
-            // A file's two changes are two diffs: each starts at its top.
-            move || {
-                store
-                    .selected
-                    .get()
-                    .map(|path| format!("{:?} {path}", store.shown_side()))
-            },
-            "Select a changed file to see what changed in it.",
-            Some(store),
+        .child(
+            diff::pane(
+                state,
+                // A file's two changes are two diffs: each starts at its top.
+                move || {
+                    store
+                        .selected
+                        .get()
+                        .map(|path| format!("{:?} {path}", store.shown_side()))
+                },
+                "Select a changed file to see what changed in it.",
+                Some(store),
+            )
+            .style_when(move || store.blaming.get(), |style| style.hidden()),
+        )
+        .child(dynamic(move || {
+            (store.blaming.get() && store.tab.get() == Tab::Changes).then(|| blame::pane(store))
+        }))
+}
+
+/// The choice between the diff of the file shown and its blame, which
+/// shows while there is a file (`has_file`).
+fn view_cells(store: Store, has_file: impl Fn() -> bool + Copy + 'static) -> View {
+    let cell = |blaming: bool, says: &'static str, id: &'static str, hint: &'static str| {
+        ui::segment(says, move || store.blaming.get() == blaming)
+            .w(VIEW_WIDTH)
+            .flex_none()
+            .border_l_1()
+            .border_color(theme::BORDER)
+            .hover(|style| style.bg(theme::BACKGROUND))
+            .test_id(id)
+            .tooltip(ui::hint(move || hint.to_owned()))
+            .on_press(move || store.set_blaming(blaming))
+    };
+    view()
+        .h_full()
+        .flex_none()
+        .flex_row()
+        .style_when(move || !has_file(), |style| style.hidden())
+        .child(cell(false, "Diff", "view-diff", "What changed in the file"))
+        .child(cell(
+            true,
+            "Blame",
+            "view-blame",
+            "Who last changed each line of the file",
         ))
 }
 
@@ -262,6 +310,8 @@ impl Shown {
 /// The History tab's content, and the Stashes tab's: the opened commit.
 fn opened(store: Store, shown: Shown) -> View {
     let state = move || shown.diff.get();
+    // A stash's files have no blame of their own.
+    let blaming = move || !shown.stash && store.blaming.get();
     let title = move || {
         shown.file.get().unwrap_or_else(|| {
             match (shown.stash, shown.detail.with(|detail| detail.is_some())) {
@@ -306,11 +356,23 @@ fn opened(store: Store, shown: Shown) -> View {
         .flex_1()
         .min_h(px(0.0))
         .flex_col()
-        .child(
-            parts::header()
-                .child(parts::header_title(title))
-                .children(figures(state)),
-        )
+        .child({
+            let bar = parts::header().child(parts::header_title(title));
+            // A stash's files have no blame of their own.
+            let bar = if shown.stash {
+                bar
+            } else {
+                bar.child(view_cells(store, move || shown.file.with(Option::is_some)))
+            };
+            bar.child(
+                view()
+                    .h_full()
+                    .flex_none()
+                    .flex_row()
+                    .style_when(blaming, |style| style.hidden())
+                    .children(figures(state)),
+            )
+        })
         .child(header)
         .child(nothing)
         .child(dynamic(move || {
@@ -324,16 +386,22 @@ fn opened(store: Store, shown: Shown) -> View {
                         |style| style.hidden(),
                     )
                     .child(commit_files(store, shown, narrow))
-                    .child(diff::pane(
-                        state,
-                        move || shown.file.get(),
-                        if shown.stash {
-                            "This stash holds no files."
-                        } else {
-                            "This commit changed no files."
-                        },
-                        None,
-                    ));
+                    .child(
+                        diff::pane(
+                            state,
+                            move || shown.file.get(),
+                            if shown.stash {
+                                "This stash holds no files."
+                            } else {
+                                "This commit changed no files."
+                            },
+                            None,
+                        )
+                        .style_when(blaming, |style| style.hidden()),
+                    )
+                    .child(dynamic(move || {
+                        (blaming() && store.tab.get() == Tab::History).then(|| blame::pane(store))
+                    }));
                 if narrow {
                     split.flex_col()
                 } else {
@@ -464,12 +532,13 @@ fn commit_files(store: Store, shown: Shown, narrow: bool) -> impl IntoElement {
         let Some(path) = path else {
             return Vec::new();
         };
-        let copied = path.clone();
+        let (copied, traced) = (path.clone(), path.clone());
         vec![
             ui::menu_row("Open", move || (shown.select)(store, &path)),
             ui::group_start(ui::menu_row("Copy path", move || {
                 drop(set_clipboard(copied.clone()));
             })),
+            ui::menu_row("File history", move || store.show_file_history(&traced)),
         ]
     })
 }

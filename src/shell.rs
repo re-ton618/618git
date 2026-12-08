@@ -15,8 +15,10 @@
 //! ```
 
 mod app_bar;
+mod blame;
 mod branches;
 mod changes;
+mod code;
 mod content;
 mod diff;
 mod history;
