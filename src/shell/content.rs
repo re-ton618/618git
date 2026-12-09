@@ -513,7 +513,7 @@ fn commit_files(store: Store, shown: Shown, narrow: bool) -> impl IntoElement {
     let scroll = RowScroll::new(rows, LINE, count);
     let menu = RowMenu::new();
     let list = scroll
-        .drive(virtual_list(count, move |at| {
+        .drive(list(count, move |at| {
             commit_file(store, shown, menu, files, at)
         }))
         .element_ref(&rows)
@@ -536,7 +536,7 @@ fn commit_files(store: Store, shown: Shown, narrow: bool) -> impl IntoElement {
         vec![
             ui::menu_row("Open", move || (shown.select)(store, &path)),
             ui::group_start(ui::menu_row("Copy path", move || {
-                drop(set_clipboard(copied.clone()));
+                drop(set_clipboard_text(copied.clone()));
             })),
             ui::menu_row("File history", move || store.show_file_history(&traced)),
         ]

@@ -103,7 +103,7 @@ You need:
 - **Git 2.31** or newer on `PATH`
 - **GTK 4**
 - **Rust 1.97** or newer
-- the **`nsh`** command, version 0.8.1 ([nsh.dev](https://nsh.dev))
+- the **`nsh`** command, version 0.9.0 ([nsh.dev](https://nsh.dev))
 
 ```sh
 git clone https://github.com/re-ton618/618git

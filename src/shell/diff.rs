@@ -166,7 +166,7 @@ fn list(diff: Memo<Option<Rc<Diff>>>, staging: Option<Store>) -> AnyElement {
     let rows = element_ref();
     let scroll = RowScroll::new(rows, ROW, count);
     let list = scroll
-        .drive(virtual_list(count, move |at| row(sheet, at)))
+        .drive(nsh_core::prelude::list(count, move |at| row(sheet, at)))
         .element_ref(&rows)
         .estimated_item_size(ROW)
         .label("Diff");
@@ -224,7 +224,7 @@ fn line_menu(sheet: Sheet, store: Store, row: usize) -> Vec<MenuRow> {
             Some(line.text.to_string())
         });
         if let Some(line) = line {
-            drop(set_clipboard(line));
+            drop(set_clipboard_text(line));
         }
     });
     rows.push(if staged_apart {

@@ -31,10 +31,7 @@ pub(super) fn body(store: Store) -> View {
     let scroll = RowScroll::new(rows, LINE, move || count.get());
     let menu = RowMenu::new();
     let list = scroll
-        .drive(virtual_list(
-            move || count.get(),
-            move |at| line(store, menu, at),
-        ))
+        .drive(list(move || count.get(), move |at| line(store, menu, at)))
         .element_ref(&rows)
         .estimated_item_size(LINE)
         .keys(move || {
@@ -245,7 +242,7 @@ fn file_menu(store: Store, row: usize) -> Vec<MenuRow> {
         )),
         ui::menu_row(
             "Copy path",
-            about(|_, path| drop(set_clipboard(path.to_owned()))),
+            about(|_, path| drop(set_clipboard_text(path.to_owned()))),
         ),
         ui::menu_row(
             "Show in file manager",

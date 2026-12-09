@@ -395,7 +395,7 @@ fn line(
         }
         let copy = ui::menu_row("Copy name", {
             let copied = copied.clone();
-            move || drop(set_clipboard(copied.clone()))
+            move || drop(set_clipboard_text(copied.clone()))
         });
         match (local, current) {
             (true, false) => rows.extend([ui::menu_row("Rename…", rename.clone()), copy]),

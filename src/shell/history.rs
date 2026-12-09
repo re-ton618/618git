@@ -54,7 +54,7 @@ pub(super) fn body(store: Store) -> View {
     let scroll = RowScroll::new(rows, LINE, move || count.get());
     let menu = RowMenu::new();
     let list = scroll
-        .drive(virtual_list(
+        .drive(list(
             move || count.get(),
             move |at| line(store, menu, lanes_wide, at),
         ))
@@ -390,10 +390,10 @@ fn commit_menu(store: Store, row: usize) -> Vec<MenuRow> {
     let mut rows = vec![
         ui::menu_row("Open", move || store.open_commit(&opened)),
         ui::group_start(ui::menu_row("Copy commit ID", move || {
-            drop(set_clipboard(copied.clone()));
+            drop(set_clipboard_text(copied.clone()));
         })),
         ui::menu_row("Copy summary", move || {
-            drop(set_clipboard(summary.clone()));
+            drop(set_clipboard_text(summary.clone()));
         }),
     ];
     let (head, has_commits) = store

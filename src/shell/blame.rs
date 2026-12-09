@@ -128,7 +128,9 @@ fn list(store: Store, blame: Memo<Option<Rc<Blame>>>) -> impl IntoElement {
     let rows = element_ref();
     let scroll = RowScroll::new(rows, ROW, count);
     let list = scroll
-        .drive(virtual_list(count, move |at| row(store, sheet, at)))
+        .drive(nsh_core::prelude::list(count, move |at| {
+            row(store, sheet, at)
+        }))
         .element_ref(&rows)
         .estimated_item_size(ROW)
         .label("Blame");
@@ -172,11 +174,11 @@ fn line_menu(store: Store, blame: Memo<Option<Rc<Blame>>>, row: usize) -> Vec<Me
             store.show_commit(&shown);
         }));
         rows.push(ui::group_start(ui::menu_row("Copy commit ID", move || {
-            drop(set_clipboard(id.clone()));
+            drop(set_clipboard_text(id.clone()));
         })));
     }
     rows.push(ui::menu_row("Copy line", move || {
-        drop(set_clipboard(text.clone()));
+        drop(set_clipboard_text(text.clone()));
     }));
     rows
 }
