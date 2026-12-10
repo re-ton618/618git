@@ -533,11 +533,11 @@ fn settings_switch_the_theme_and_keep_the_choice() {
 
     app.press("id:settings-button").unwrap();
     app.wait_for("id:settings").unwrap();
-    assert!(app.shows("Dark"));
+    assert!(app.shows("Dark Modern"));
     app.press("id:theme-next").unwrap();
-    app.wait_for("Light").unwrap();
+    app.wait_for("Dark").unwrap();
     let saved = storage.entries().remove(SETTINGS_KEY).unwrap();
-    assert!(saved.contains("\"theme\":\"light\""), "{saved}");
+    assert!(saved.contains("\"theme\":\"dark\""), "{saved}");
 }
 
 /// The lines `side` of `path`'s change adds and takes out, as they are

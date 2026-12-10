@@ -44,6 +44,8 @@ macro_rules! bundled {
 /// here; `cargo test` then checks it gives every role a color. The id is
 /// what Settings saves, so a shipped theme's file keeps its name.
 const BUNDLED: &[(&str, &str)] = &[
+    // 618player's default too.
+    bundled!("dark-modern"),
     bundled!("dark"),
     bundled!("light"),
     // The rest alphabetically, so a long dropdown is easy to scan.

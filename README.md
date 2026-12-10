@@ -94,7 +94,8 @@
 
 ### Themes
 
-- 25 bundled, Dark first, switched live from Settings.
+- 26 bundled, Dark Modern (618player's default) first, switched live from
+  Settings.
 
 ## Install on Linux
 
