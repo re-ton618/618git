@@ -271,10 +271,9 @@ fn the_history_is_searched_from_its_field() {
         .unwrap();
     app.wait_for("label:Commit Initial commit").unwrap();
 
-    // Nobody made any.
+    // Nobody made any: the list follows the typing, without Return.
     app.clear("id:history-search").unwrap();
     app.type_text("id:history-search", "author:nobody").unwrap();
-    app.submit("id:history-search").unwrap();
     app.wait_for("No commit matches.").unwrap();
 
     // Cleared, every commit is back.

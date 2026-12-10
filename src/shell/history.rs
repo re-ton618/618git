@@ -2,6 +2,8 @@
 //! first, a line each, under the field that searches them. More are read
 //! as the list nears its end.
 
+use std::time::Duration;
+
 use nsh_core::prelude::*;
 
 use crate::{
@@ -12,6 +14,9 @@ use crate::{
     ui::{self, MenuRow, RowMenu, RowScroll, Tone, Voice},
 };
 
+/// How long a search runs before the field says it is searching: one that
+/// answers sooner shows its commits and nothing else.
+const SLOW_SEARCH: Duration = Duration::from_millis(250);
 /// A commit's line: its summary over who made it and when, and its line.
 const LINE: Points = px(41.0);
 const LINE_PADDING: Points = px(10.0);
@@ -53,6 +58,12 @@ pub(super) fn body(store: Store) -> View {
     let rows = element_ref();
     let scroll = RowScroll::new(rows, LINE, move || count.get());
     let menu = RowMenu::new();
+    // Another search's commits are seen from the first.
+    effect(move || {
+        if store.history_fresh.get() > 0 {
+            untracked(|| scroll.to(0.0));
+        }
+    });
     let list = scroll
         .drive(list(
             move || count.get(),
@@ -156,12 +167,27 @@ fn tag_entry(store: Store, id: &str) -> View {
 
 /// The field that searches the history: text in the messages, and terms
 /// that narrow it (`author:`, `after:`, `before:`, `path:`) or list
-/// another branch's (`branch:`). It applies on Return, not while typed.
+/// another branch's (`branch:`). It applies as it is typed, once the typing
+/// pauses, and at once on Return.
 fn search(store: Store) -> View {
     let idle = move || {
         store.history_query.with(String::is_empty)
             && store.history_filter.with(|filter| filter.is_empty())
     };
+    // Said only once the search takes a while; the wait is the effect's,
+    // so it ends with the search.
+    let slow = signal(false);
+    effect(move || {
+        if store.searching.get() {
+            set_timeout(SLOW_SEARCH, move || {
+                if store.searching.get_untracked() {
+                    slow.set(true);
+                }
+            });
+        } else {
+            slow.set(false);
+        }
+    });
     view()
         .h(ui::ROW_HEIGHT + ui::EDGE)
         .w_full()
@@ -175,8 +201,24 @@ fn search(store: Store) -> View {
                 .placeholder("Search: text author: after: before: path: branch:")
                 .label("Search the history")
                 .test_id("history-search")
+                .on_change(move |_: &str| store.search_history_soon())
                 .on_submit(move |_: &str| store.search_history()),
         )
+        .child(dynamic(move || {
+            slow.get().then(|| {
+                view()
+                    .flex_none()
+                    .flex_row()
+                    .items_center()
+                    .px(LINE_PADDING)
+                    .test_id("history-searching")
+                    .child(
+                        text("Searching…")
+                            .text_size(NOTE_TEXT_SIZE)
+                            .text_color(theme::TEXT_MUTED),
+                    )
+            })
+        }))
         .child(
             ui::button("×", Tone::Quiet)
                 .w(ui::ROW_HEIGHT)

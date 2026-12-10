@@ -34,6 +34,9 @@ use crate::{
 const PASSED_FOR: Duration = Duration::from_secs(4);
 /// How often a clone's progress is taken from the thread that hears it.
 const PROGRESS_EVERY: Duration = Duration::from_millis(100);
+/// How long the history's search field rests before what it holds is
+/// searched: a pause in the typing, not every key.
+const SEARCH_AFTER: Duration = Duration::from_millis(120);
 
 /// What the sidebar lists.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -345,6 +348,12 @@ pub(crate) struct Store {
     /// Counts the lists of commits asked for, so that the answer to an
     /// earlier search is dropped.
     history_turn: Signal<u64>,
+    /// Counts the edits of the search field, so that only the last one's
+    /// pause searches.
+    history_typed: Signal<u64>,
+    /// Counts the lists a search put in place of the last: each is shown
+    /// from its top.
+    pub history_fresh: Signal<u64>,
     /// The list was emptied for another search, whose commits have not
     /// come yet.
     pub searching: Signal<bool>,
@@ -447,6 +456,8 @@ impl Store {
             history_query: signal(String::new()),
             history_filter: signal(Rc::default()),
             history_turn: signal(0),
+            history_typed: signal(0),
+            history_fresh: signal(0),
             searching: signal(false),
             graph: signal(Rc::default()),
             commit: signal(None),
@@ -1594,20 +1605,43 @@ impl Store {
     /// starts with, so that reading again keeps what was scrolled to and
     /// opened.
     pub(crate) fn load_history(self) {
+        self.read_history(false);
+    }
+
+    /// [`Self::load_history`]; `quiet`, Git's refusal is not said: a
+    /// search still being typed (`branch:ma` on the way to `main`) is
+    /// only left with nothing listed.
+    fn read_history(self, quiet: bool) {
         let turn = self.history_turn.get_untracked() + 1;
         self.history_turn.set(turn);
         let filter = self
             .history_filter
             .with_untracked(|filter| (**filter).clone());
         let narrows = filter.narrows();
+        // The commits listed are still the last search's: the new one's
+        // take their place whole, a page of them.
+        let fresh = self.searching.get_untracked();
         let listed = self.commits.with_untracked(|commits| commits.len());
-        let limit = listed.max(git::PAGE);
+        let limit = if fresh {
+            git::PAGE
+        } else {
+            listed.max(git::PAGE)
+        };
         let job = move |repo: &Repo| repo.log(&filter, 0, limit);
         let then = move |result: git::Result<Vec<Commit>>| {
-            if self.history_turn.get_untracked() == turn {
-                self.searching.set(false);
-                self.history_read(result, limit);
+            if self.history_turn.get_untracked() != turn {
+                return;
             }
+            let result = if quiet {
+                result.or_else(|_| Ok(Vec::new()))
+            } else {
+                result
+            };
+            // In one go: the last list stays until this one is drawn.
+            batch(|| {
+                self.searching.set(false);
+                self.history_read(result, limit, fresh);
+            });
         };
         // A search through the whole history only reads, and for long: out
         // of the line, staging does not wait behind it.
@@ -1619,13 +1653,16 @@ impl Store {
     }
 
     /// Takes in the newest commits, as [`Self::load_history`] just read
-    /// up to `limit` of them.
-    fn history_read(self, result: git::Result<Vec<Commit>>, limit: usize) {
+    /// up to `limit` of them; `fresh`, for another search than the one
+    /// listed.
+    fn history_read(self, result: git::Result<Vec<Commit>>, limit: usize, fresh: bool) {
         match result {
             Ok(page) => {
-                let same = self.commits.with_untracked(|known| {
-                    known.len() >= page.len() && known[..page.len()] == page[..]
-                }) && !page.is_empty();
+                let same = !fresh
+                    && self.commits.with_untracked(|known| {
+                        known.len() >= page.len() && known[..page.len()] == page[..]
+                    })
+                    && !page.is_empty();
                 if !same {
                     // A search that leaves commits out has no graph: the
                     // parents its lines would run to are missing.
@@ -1640,6 +1677,9 @@ impl Store {
                         self.history_end.set(page.len() < limit);
                         self.graph.set(Rc::new(graph));
                         self.commits.set(Rc::new(page));
+                        if fresh {
+                            self.history_fresh.update(|fresh| *fresh += 1);
+                        }
                     });
                 }
                 let commits = self.commits.get_untracked();
@@ -1671,7 +1711,11 @@ impl Store {
 
     /// Reads the next commits after the ones listed, when there are more.
     pub(crate) fn load_more_history(self) {
-        if self.history_end.get_untracked() || self.history_loading.get_untracked() {
+        // While a search runs, the list is the last one's, done with.
+        if self.history_end.get_untracked()
+            || self.history_loading.get_untracked()
+            || self.searching.get_untracked()
+        {
             return;
         }
         let known = self.commits.with_untracked(|commits| commits.len());
@@ -1715,28 +1759,53 @@ impl Store {
         }
     }
 
-    /// Has the history list the commits `filter` keeps: emptied, the list
-    /// is read anew from its top by the [`Self::load_history`] that
-    /// follows.
+    /// Has the history list the commits `filter` keeps, read anew from
+    /// the top by the [`Self::load_history`] that follows. The list keeps
+    /// the last search's commits until they come: emptied, it would flash
+    /// between the two.
     fn set_filter(self, filter: LogFilter) {
         batch(|| {
             self.history_filter.set(Rc::new(filter));
-            self.commits.set(Rc::default());
-            self.graph.set(Rc::default());
             self.history_end.set(false);
             self.pinned.set(false);
             self.searching.set(true);
         });
     }
 
-    /// Lists the commits the search field asks for, from the newest.
+    /// Lists the commits the search field asks for, from the newest, now
+    /// (Return): a search still waiting for a pause in the typing is not
+    /// made, and Git's refusal is said. The same search again reads only
+    /// when it listed nothing, as a quiet one that failed did.
     pub(crate) fn search_history(self) {
+        self.history_typed.update(|typed| *typed += 1);
         let filter = LogFilter::parse(&self.history_query.get_untracked());
         if self.history_filter.with_untracked(|now| **now == filter) {
+            if self.commits.with_untracked(|commits| commits.is_empty()) {
+                self.load_history();
+            }
             return;
         }
         self.set_filter(filter);
         self.load_history();
+    }
+
+    /// Searches what the field holds once the typing pauses, quietly: as
+    /// it is typed, the list follows.
+    pub(crate) fn search_history_soon(self) {
+        let typed = self.history_typed.get_untracked() + 1;
+        self.history_typed.set(typed);
+        self.owner.run(|| {
+            set_timeout(SEARCH_AFTER, move || {
+                if self.history_typed.get_untracked() != typed {
+                    return;
+                }
+                let filter = LogFilter::parse(&self.history_query.get_untracked());
+                if self.history_filter.with_untracked(|now| **now != filter) {
+                    self.set_filter(filter);
+                    self.read_history(true);
+                }
+            });
+        });
     }
 
     /// Lists the commits that changed the file at `path`, in History.
