@@ -92,7 +92,7 @@ fn title(store: Store) -> View {
                         let changed = format::counted(status.files.len(), "changed file");
                         match status.staged_count() {
                             0 => changed,
-                            staged => format!("{changed}, {staged} staged"),
+                            staged => format!("{changed}, {} staged", format::grouped(staged)),
                         }
                     })
                     .number_of_lines(1),

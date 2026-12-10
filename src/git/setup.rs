@@ -38,6 +38,71 @@ impl Progress {
         });
         Self { text, fraction }
     }
+
+    /// What Git says, laid out to be shown: what it is doing, how far it
+    /// is, and what it has moved and how fast. A line that is none of
+    /// these is all phase.
+    pub(crate) fn report(&self) -> Report {
+        let text = self
+            .text
+            .strip_prefix("remote:")
+            .map_or(self.text.as_str(), str::trim_start);
+        let Some((phase, rest)) = text.split_once(": ").filter(|(phase, _)| {
+            !phase.is_empty() && phase.chars().all(|c| c.is_alphabetic() || c == ' ')
+        }) else {
+            return Report {
+                phase: text.to_owned(),
+                ..Report::default()
+            };
+        };
+        let rest = rest.trim();
+        let rest = rest
+            .strip_suffix("done.")
+            .unwrap_or(rest)
+            .trim_end()
+            .trim_end_matches(',');
+        let (figures, transfer) = rest.split_once(", ").unwrap_or((rest, ""));
+        let (percent, count) = match figures.split_once('%') {
+            Some((percent, count)) => (format!("{}%", percent.trim()), count),
+            None => (String::new(), figures),
+        };
+        let count = count
+            .trim()
+            .trim_start_matches('(')
+            .trim_end_matches(')')
+            .split('/')
+            .map(|number| {
+                number
+                    .trim()
+                    .parse::<u64>()
+                    .map_or_else(|_| number.to_owned(), crate::format::grouped)
+            })
+            .collect::<Vec<_>>()
+            .join("/");
+        let (moved, rate) = transfer.split_once('|').unwrap_or((transfer, ""));
+        Report {
+            phase: phase.trim().to_owned(),
+            count,
+            percent,
+            moved: moved.trim().to_owned(),
+            rate: rate.trim().to_owned(),
+        }
+    }
+}
+
+/// A [`Progress`] as it is shown; a part Git does not say is empty.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(crate) struct Report {
+    /// What it is doing (`Receiving objects`).
+    pub phase: String,
+    /// How many of how many (`228/456`).
+    pub count: String,
+    /// How much of the phase is done (`50%`).
+    pub percent: String,
+    /// How much it has moved (`1.20 MiB`).
+    pub moved: String,
+    /// How fast (`2.00 MiB/s`).
+    pub rate: String,
 }
 
 /// The folder a clone of `url` goes into, as Git names it: the last part
@@ -173,5 +238,53 @@ mod tests {
         assert_eq!(read("Updating files: 100% (2/2), done."), Some(100));
         let said = Progress::parse("Receiving objects:  45% (1/2)  ");
         assert_eq!(said.text, "Receiving objects:  45% (1/2)");
+    }
+
+    #[test]
+    fn progress_is_laid_out_as_its_phase_its_figures_and_its_transfer() {
+        let report = |line: &str| Progress::parse(line).report();
+        let received = report("Receiving objects:  50% (228/456), 1.20 MiB | 2.00 MiB/s");
+        assert_eq!(
+            received,
+            Report {
+                phase: "Receiving objects".to_owned(),
+                count: "228/456".to_owned(),
+                percent: "50%".to_owned(),
+                moved: "1.20 MiB".to_owned(),
+                rate: "2.00 MiB/s".to_owned(),
+            }
+        );
+        let large = report("Receiving objects:  12% (1234/104567), 10.20 MiB | 4.00 MiB/s");
+        assert_eq!(large.count, "1,234/104,567");
+        let done = report("Receiving objects: 100% (456/456), 3.10 MiB | 2.50 MiB/s, done.");
+        assert_eq!(
+            (done.moved.as_str(), done.rate.as_str()),
+            ("3.10 MiB", "2.50 MiB/s")
+        );
+        let remote = report("remote: Enumerating objects: 5, done.");
+        assert_eq!(
+            remote,
+            Report {
+                phase: "Enumerating objects".to_owned(),
+                count: "5".to_owned(),
+                ..Report::default()
+            }
+        );
+        let resolving = report("Resolving deltas: 100% (3/3), done.");
+        assert_eq!(
+            (
+                resolving.percent.as_str(),
+                resolving.count.as_str(),
+                resolving.moved.as_str()
+            ),
+            ("100%", "3/3", "")
+        );
+        for line in [
+            "Cloning https://host/project.git…",
+            "Cloning into 'C:\\project'...",
+        ] {
+            assert_eq!(report(line).phase, line);
+            assert_eq!(report(line).count, "");
+        }
     }
 }

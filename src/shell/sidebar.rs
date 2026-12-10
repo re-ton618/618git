@@ -34,7 +34,7 @@ pub(super) fn sidebar(store: Store) -> View {
         if count == 0 {
             String::new()
         } else {
-            count.to_string()
+            crate::format::grouped(count)
         }
     };
     let stashed = move || {
@@ -42,7 +42,7 @@ pub(super) fn sidebar(store: Store) -> View {
         if count == 0 {
             String::new()
         } else {
-            count.to_string()
+            crate::format::grouped(count)
         }
     };
     let refresh = ui::icon_cell(Icon::Refresh, ui::HEADER_HEIGHT)

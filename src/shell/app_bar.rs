@@ -406,7 +406,7 @@ fn sync_cell(store: Store, compact: Memo<bool>, remote_open: Signal<bool>) -> Vi
         Sync::Fetch => format!("Fetch {}", remote()),
     };
     let count = move || match sync.get() {
-        Sync::Pull(count) | Sync::Push(count) => count.to_string(),
+        Sync::Pull(count) | Sync::Push(count) => crate::format::grouped(count),
         Sync::NoRemote | Sync::Publish { .. } | Sync::Fetch => String::new(),
     };
     let moves = move || match sync.get() {

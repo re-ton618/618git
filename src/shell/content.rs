@@ -73,20 +73,34 @@ fn figures(state: impl Fn() -> DiffState + Copy + 'static) -> [View; 2] {
     let (added, removed) = (counted(|diff| diff.added), counted(|diff| diff.removed));
     [
         parts::header_figure(
-            move || added().map(|count| format!("+{count}")).unwrap_or_default(),
+            move || {
+                added()
+                    .map(|count| format!("+{}", format::grouped(count)))
+                    .unwrap_or_default()
+            },
             theme::ADDED,
         )
-        .label(move || format!("{} lines added", added().unwrap_or(0)))
+        .label(move || {
+            format!(
+                "{} added",
+                format::counted(added().unwrap_or(0) as usize, "line")
+            )
+        })
         .style_when(move || added().is_none(), |style| style.hidden()),
         parts::header_figure(
             move || {
                 removed()
-                    .map(|count| format!("−{count}"))
+                    .map(|count| format!("−{}", format::grouped(count)))
                     .unwrap_or_default()
             },
             theme::REMOVED,
         )
-        .label(move || format!("{} lines removed", removed().unwrap_or(0)))
+        .label(move || {
+            format!(
+                "{} removed",
+                format::counted(removed().unwrap_or(0) as usize, "line")
+            )
+        })
         .style_when(move || removed().is_none(), |style| style.hidden()),
     ]
 }
@@ -436,7 +450,7 @@ fn commit_header(detail: &Rc<CommitDetail>, narrow: bool, stash: bool) -> View {
         .flex_row()
         .gap(STAT_GAP)
         .overflow_hidden()
-        .child(stat("FILES", detail.files.len().to_string()))
+        .child(stat("FILES", format::grouped(detail.files.len())))
         .child(stat("DATE", commit.date.clone()))
         .child(stat("ID", commit.short_id().to_owned()));
     if !narrow {

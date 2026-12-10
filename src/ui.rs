@@ -49,6 +49,8 @@ const STRIP_PADDING_Y: Points = px(5.0);
 /// The edge that tells a meaningful strip from a plain one, and its tint.
 const STRIP_EDGE: Points = px(3.0);
 const STRIP_TINT: f32 = 0.1;
+/// The column of a progress line's percentage: room for `100%`.
+const SHARE_WIDTH: Points = px(30.0);
 /// The tint of a text field's selection over its background.
 const SELECTION_TINT: f32 = 0.35;
 /// A tooltip: at most 420 wide, inset 6 across and 4 down, 10pt.
@@ -237,8 +239,11 @@ pub(crate) fn strip(said: impl IntoReactive<SharedString>, voice: Voice) -> View
 /// How far something long is, as a strip: its fill is a tint of the accent
 /// up to `fraction` of its width (none while that is not known), and `said`
 /// says the rest, the figure included.
+/// How far something long is, as a strip: its fill is a tint of the accent
+/// up to `fraction` of its width (none while that is not known), under
+/// its `lines`, each a [`progress_line`].
 pub(crate) fn progress(
-    said: impl IntoReactive<SharedString>,
+    lines: impl IntoIterator<Item = View>,
     fraction: impl Fn() -> Option<f32> + 'static,
 ) -> View {
     view()
@@ -258,15 +263,49 @@ pub(crate) fn progress(
         .child(
             view()
                 .w_full()
+                .flex_col()
                 .px(CELL_PADDING)
                 .py(STRIP_PADDING_Y)
                 .text_size(TEXT_SIZE)
                 .text_color(theme::TEXT_MUTED)
-                .child(
-                    text(said)
-                        .tabular_nums()
-                        .line_height(LineHeight::Multiple(1.5)),
-                ),
+                .children(lines),
+        )
+}
+
+/// A line of a progress strip, never wrapped: what is going on at its
+/// left, cut short where it is long, and its figures at its right. A
+/// `share` (a percentage) takes a column of its own at the right edge, so
+/// that it stands still as it counts; where there is none, the figures
+/// reach the edge.
+pub(crate) fn progress_line(
+    what: impl IntoReactive<SharedString>,
+    figures: impl IntoReactive<SharedString>,
+    share: impl Fn() -> String + Copy + 'static,
+) -> View {
+    let line = |says: Text| {
+        says.number_of_lines(1)
+            .line_height(LineHeight::Multiple(1.5))
+    };
+    view()
+        .w_full()
+        .flex_row()
+        .items_center()
+        .gap(CELL_PADDING)
+        .child(
+            line(text(what))
+                .flex_1()
+                .min_w(px(0.0))
+                .text_color(theme::TEXT),
+        )
+        .child(line(text(figures)).flex_none().text_right().tabular_nums())
+        .child(
+            line(text(share))
+                .w(SHARE_WIDTH)
+                .flex_none()
+                .text_right()
+                .tabular_nums()
+                .text_color(theme::TEXT)
+                .style_when(move || share().is_empty(), |style| style.hidden()),
         )
 }
 

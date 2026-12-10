@@ -10,7 +10,7 @@ use std::path::{Path, PathBuf};
 use nsh_core::{file_dialog::OpenDialog, prelude::*};
 
 use crate::{
-    git::name_of,
+    git::{self, name_of},
     store::{Entry, Store},
     theme,
     ui::{self, Tone},
@@ -86,18 +86,41 @@ pub(super) fn form(store: Store) -> View {
     let cloning = computed(move || store.cloning.with(|cloning| cloning.is_some()));
     let progress = dynamic(move || {
         cloning.get().then(|| {
-            let text = move || {
-                store
-                    .cloning
-                    .with(|cloning| cloning.as_ref().map(|progress| progress.text.clone()))
-                    .unwrap_or_default()
+            // What Git says, a line for what it is doing and how far it is,
+            // and one for what it has received and how fast.
+            let report = computed(move || {
+                store.cloning.with(|cloning| {
+                    cloning
+                        .as_ref()
+                        .map(|progress| progress.report())
+                        .unwrap_or_default()
+                })
+            });
+            let part = move |of: fn(&git::Report) -> &String| {
+                move || report.with(|report| of(report).clone())
             };
+            let doing = ui::progress_line(
+                part(|report| &report.phase),
+                part(|report| &report.count),
+                part(|report| &report.percent),
+            );
+            let transfer = move || {
+                report.with(|report| {
+                    [report.moved.as_str(), report.rate.as_str()]
+                        .into_iter()
+                        .filter(|part| !part.is_empty())
+                        .collect::<Vec<_>>()
+                        .join("  ·  ")
+                })
+            };
+            let received = ui::progress_line("Received", transfer, String::new)
+                .style_when(move || transfer().is_empty(), |style| style.hidden());
             let fraction = move || {
                 store
                     .cloning
                     .with(|cloning| cloning.as_ref().and_then(|progress| progress.fraction))
             };
-            ui::progress(text, fraction)
+            ui::progress([doing, received], fraction)
                 .test_id("clone-progress")
                 .border_t_1()
                 .border_color(theme::BORDER)

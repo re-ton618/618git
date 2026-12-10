@@ -52,13 +52,30 @@ pub(crate) fn capitalized(text: &str) -> String {
 }
 
 /// `count` of a thing, its name in the singular or with an `s`
-/// (`1 file`, `3 files`).
+/// (`1 file`, `3 files`, `1,204 files`).
 pub(crate) fn counted(count: usize, thing: &str) -> String {
     if count == 1 {
         format!("1 {thing}")
     } else {
-        format!("{count} {thing}s")
+        format!("{} {thing}s", grouped(count))
     }
+}
+
+/// A whole number with its thousands set apart by commas (`12,345`).
+pub(crate) fn grouped(number: impl std::fmt::Display) -> String {
+    let written = number.to_string();
+    let (sign, digits) = written
+        .strip_prefix('-')
+        .map_or(("", written.as_str()), |digits| ("-", digits));
+    let mut grouped = String::with_capacity(written.len() + digits.len() / 3);
+    grouped.push_str(sign);
+    for (at, digit) in digits.chars().enumerate() {
+        if at > 0 && (digits.len() - at) % 3 == 0 {
+            grouped.push(',');
+        }
+        grouped.push(digit);
+    }
+    grouped
 }
 
 #[cfg(test)]
@@ -89,5 +106,16 @@ mod tests {
         assert_eq!(counted(0, "file"), "0 files");
         assert_eq!(counted(1, "file"), "1 file");
         assert_eq!(counted(12, "commit"), "12 commits");
+        assert_eq!(counted(1204, "file"), "1,204 files");
+    }
+
+    #[test]
+    fn thousands_are_set_apart_by_commas() {
+        assert_eq!(grouped(0), "0");
+        assert_eq!(grouped(999), "999");
+        assert_eq!(grouped(1000), "1,000");
+        assert_eq!(grouped(12_345), "12,345");
+        assert_eq!(grouped(1_234_567u64), "1,234,567");
+        assert_eq!(grouped(-45_000), "-45,000");
     }
 }
