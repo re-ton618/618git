@@ -1,8 +1,9 @@
-//! The sidebar: the region that lists what there is to look at, the
-//! working tree's changes, the history or the stashes, a tab each. Under
-//! its header it says what the app has to say: a merge, rebase,
-//! cherry-pick or revert that is in progress, what is running, and how the
-//! last thing done went.
+//! The sidebar: what there is to look at, the working tree's changes, the
+//! history or the stashes, a tab each. Three tiles, the window's background
+//! between them: the tabs, the list of the one shown, and on the Changes
+//! tab the commit form. Atop the list it says what the app has to say: a
+//! merge, rebase, cherry-pick or revert that is in progress, what is
+//! running, and how the last thing done went.
 
 use nsh_core::prelude::*;
 
@@ -52,7 +53,11 @@ pub(super) fn sidebar(store: Store) -> View {
         .test_id("refresh")
         .tooltip(ui::hint(|| "Refresh (F5)".to_owned()))
         .on_press(move || store.refresh());
+    // A tile of its own: lined all round.
     let header = parts::header()
+        .h(ui::HEADER_HEIGHT + ui::EDGE + ui::EDGE)
+        .border_1()
+        .border_color(theme::BORDER)
         .role(AccessibilityRole::Tablist)
         .label("Sidebar")
         .child(tab(store, Tab::Changes, "Changes", changed))
@@ -64,20 +69,27 @@ pub(super) fn sidebar(store: Store) -> View {
     // Both bodies stay made, the one not shown hidden, so each keeps where
     // it was scrolled to.
     let shown = move |tab: Tab| move || store.tab.get() != tab;
-    parts::region()
-        .test_id("sidebar")
-        .w(WIDTH)
-        .flex_none()
-        .child(header)
+    let list = parts::region()
+        .flex_1()
+        .min_h(px(0.0))
         .child(strips(store))
         .child(changes::body(store).style_when(shown(Tab::Changes), |style| style.hidden()))
         .child(history::body(store).style_when(shown(Tab::History), |style| style.hidden()))
-        .child(stashes::body(store).style_when(shown(Tab::Stashes), |style| style.hidden()))
+        .child(stashes::body(store).style_when(shown(Tab::Stashes), |style| style.hidden()));
+    view()
+        .test_id("sidebar")
+        .w(WIDTH)
+        .h_full()
+        .flex_none()
+        .flex_col()
+        .gap(ui::REGION_GAP)
+        .child(header)
+        .child(list)
+        .child(changes::commit_form(store).style_when(shown(Tab::Changes), |style| style.hidden()))
 }
 
-/// A tab of the header, with its right edge: the shown one joins the body
-/// in the background and the text color, the other stays on the surface,
-/// muted.
+/// A tab of the header, with its right edge: the shown one is on the
+/// background in the text color, the others stay on the surface, muted.
 fn tab(
     store: Store,
     tab: Tab,

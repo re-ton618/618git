@@ -1,5 +1,6 @@
 //! The Changes tab: the files that differ from the last commit, each with
-//! the mark that stages it, over the form that commits what is staged.
+//! the mark that stages it, and the form that commits what is staged, a
+//! tile of its own under them.
 
 use std::rc::Rc;
 
@@ -57,7 +58,6 @@ pub(super) fn body(store: Store) -> View {
         .child(title(store))
         .child(list)
         .child(confirm_discard(store))
-        .child(commit_form(store))
 }
 
 /// The bar over the list: how many files changed, and the cell that stages
@@ -313,10 +313,12 @@ fn confirm_discard(store: Store) -> impl IntoElement {
     })
 }
 
-/// The commit form, pinned under the list: the summary, the description,
-/// and the row that commits what is staged to the branch. Return in the
-/// summary commits too.
-fn commit_form(store: Store) -> View {
+/// The commit form, a tile of its own under the list: the summary, the
+/// description, and the row that commits what is staged to the branch.
+/// Return in the summary commits too. Each row draws the line above it, so
+/// the first one shown (the last commit's, absent before the first commit)
+/// is the tile's top edge.
+pub(super) fn commit_form(store: Store) -> View {
     let row = || {
         view()
             .w_full()
@@ -355,9 +357,15 @@ fn commit_form(store: Store) -> View {
         }
     };
     view()
+        .test_id("commit-form")
         .w_full()
         .flex_none()
         .flex_col()
+        .bg(theme::BACKGROUND)
+        .border_l_1()
+        .border_r_1()
+        .border_b_1()
+        .border_color(theme::BORDER)
         .child(last_commit(store))
         .child(
             row().h(ui::ROW_HEIGHT + ui::EDGE).child(
