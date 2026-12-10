@@ -22,8 +22,8 @@ use nsh_core::{element::Owner, file_dialog::OpenDialog, prelude::*};
 use crate::{
     git::{
         self, Blame, BlameOf, Branch, ChangeKind, Commit, CommitDetail, Deletion, Diff, FileStatus,
-        Graph, LastCommit, LogFilter, Merged, Operation, OperationKind, Outcome, Progress, Repo,
-        Side, Staged, Stash, Status,
+        Graph, Identity, LastCommit, LogFilter, Merged, Operation, OperationKind, Outcome,
+        Progress, Repo, Side, Staged, Stash, Status,
     },
     storage,
     theme::ActiveTheme,
@@ -327,6 +327,10 @@ pub(crate) struct Store {
     pub last: Signal<Option<Rc<LastCommit>>>,
     /// The next commit takes the last one's place.
     pub amend: Signal<bool>,
+    /// The next commit may change nothing (`--allow-empty`).
+    pub allow_empty: Signal<bool>,
+    /// Who the next commit is by, by Git's config.
+    pub identity: Signal<Identity>,
     /// What was being written when amending began, to put back after.
     draft: Signal<Option<(String, String)>>,
 
@@ -434,6 +438,8 @@ impl Store {
             discarding: signal(None),
             last: signal(None),
             amend: signal(false),
+            allow_empty: signal(false),
+            identity: signal(Identity::default()),
             draft: signal(None),
             commits: signal(Rc::default()),
             history_end: signal(false),
@@ -797,6 +803,8 @@ impl Store {
         self.discarding.set(None);
         self.last.set(None);
         self.amend.set(false);
+        self.allow_empty.set(false);
+        self.identity.set(Identity::default());
         self.draft.set(None);
         self.commits.set(Rc::default());
         self.history_end.set(false);
@@ -879,6 +887,7 @@ impl Store {
                     let last = scope.spawn(|| repo.last_commit());
                     let operation = scope.spawn(|| repo.operation());
                     let stashes = scope.spawn(|| repo.stashes());
+                    let identity = scope.spawn(|| repo.identity());
                     let status = repo.status();
                     Ok((
                         status?,
@@ -887,11 +896,12 @@ impl Store {
                         read(last)?,
                         read(operation)?,
                         read(stashes)?,
+                        read(identity)?,
                     ))
                 })
             },
             move |result| match result {
-                Ok((status, branches, remotes, last, operation, stashes)) => {
+                Ok((status, branches, remotes, last, operation, stashes, identity)) => {
                     let head_moved = self.status.with_untracked(|was| was.head != status.head);
                     batch(|| {
                         // The selection follows the file; when it is gone,
@@ -927,6 +937,9 @@ impl Store {
                             self.set_amend(false);
                         }
                         self.stashes_read(stashes);
+                        if self.identity.with_untracked(|was| *was != identity) {
+                            self.identity.set(identity);
+                        }
                     });
                     self.load_diff();
                     if head_moved {
@@ -1431,7 +1444,7 @@ impl Store {
 
     /// Whether there is a commit to make (tracked): something staged, a
     /// summary, and nothing else running. An amended commit may change the
-    /// message alone.
+    /// message alone, and one that allows it may change nothing.
     pub(crate) fn can_commit(self) -> bool {
         let ready = match self.operation_kind() {
             // The commit that concludes a merge may change nothing itself;
@@ -1439,7 +1452,11 @@ impl Store {
             Some(OperationKind::Merge) => self.conflicts() == 0,
             // The others make their commits themselves.
             Some(_) => false,
-            None => self.amend.get() || self.status.with(|status| status.staged_count() > 0),
+            None => {
+                self.amend.get()
+                    || self.allow_empty.get()
+                    || self.status.with(|status| status.staged_count() > 0)
+            }
         };
         !self.waiting() && ready && self.summary.with(|summary| !summary.trim().is_empty())
     }
@@ -1463,6 +1480,7 @@ impl Store {
         );
         // The commit amended is the one the form's message was taken from.
         let amend = self.amend.get_untracked();
+        let allow_empty = self.allow_empty.get_untracked();
         let amended = self
             .last
             .with_untracked(|last| last.as_ref().map(|last| last.id.clone()))
@@ -1476,12 +1494,14 @@ impl Store {
             Busy::Committing,
             false,
             passed,
-            move |repo| repo.commit(&summary, &description, amended.as_deref()),
+            move |repo| repo.commit_with(&summary, &description, amended.as_deref(), allow_empty),
             move || {
-                // What was being written before amending began comes back.
+                // What was being written before amending began comes back;
+                // the options were for the one commit.
                 let (summary, description) = self.draft.get_untracked().unwrap_or_default();
                 batch(|| {
                     self.amend.set(false);
+                    self.allow_empty.set(false);
                     self.draft.set(None);
                     self.summary.set(summary);
                     self.description.set(description);

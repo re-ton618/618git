@@ -1,6 +1,6 @@
 //! The Changes tab: the files that differ from the last commit, each with
 //! the mark that stages it, and the form that commits what is staged, a
-//! tile of its own under them.
+//! tile of its own under them, with the bar of the commit's options.
 
 use std::rc::Rc;
 
@@ -12,19 +12,24 @@ use crate::{
     git::{ChangeKind, FileStatus, OperationKind, Staged},
     store::Store,
     theme,
-    ui::{self, Mark, MenuRow, RowMenu, RowScroll, Tone, Voice},
+    ui::{self, Icon, Mark, MenuRow, RowMenu, RowScroll, Tone, Voice},
 };
 
 /// A changed file's line, and the title over the list: 28 and their line.
 const LINE: Points = px(29.0);
 /// The title's inset.
 const TITLE_PADDING: Points = px(10.0);
-/// The last commit's line: its inset, the note at its far edge, the room
-/// between its `Amend` and that cell's mark, and its trailing `Undo`.
+/// The commit bar: its inset, the note at its far edge, and the room
+/// between the last commit's summary and that note (and between a menu
+/// row's words and its mark).
 const LAST_PADDING: Points = px(10.0);
 const LAST_NOTE_TEXT_SIZE: Points = px(10.0);
 const LAST_GAP: Points = px(8.0);
-const UNDO_WIDTH: Points = px(60.0);
+/// The committer's GitHub picture, a circle; GitHub is asked for it at
+/// three times its size, for the sharpest screens.
+const AVATAR_SIZE: Points = px(16.0);
+const AVATAR_RADIUS: Points = px(8.0);
+const AVATAR_PIXELS: u32 = 48;
 
 pub(super) fn body(store: Store) -> View {
     let count = computed(move || store.status.with(|status| status.files.len()));
@@ -318,6 +323,13 @@ fn confirm_discard(store: Store) -> impl IntoElement {
 /// Return in the summary commits too. Each row draws the line above it, so
 /// the first one shown (the last commit's, absent before the first commit)
 /// is the tile's top edge.
+/// The commit form, a tile of its own under the list: the bar about the
+/// commit (who makes it, the one it goes on, its options), the summary,
+/// the description, and the row that commits what is staged to the
+/// branch. Return in the summary commits too. Each row draws the line
+/// above it, so the bar's is the tile's top edge. The bar and the commit
+/// row are `SURFACE`, as every bar is; the fields between them are the
+/// background, as every field is.
 pub(super) fn commit_form(store: Store) -> View {
     let row = || {
         view()
@@ -348,6 +360,13 @@ pub(super) fn commit_form(store: Store) -> View {
                 staged => format!("Amend with {}", format::counted(staged, "file")),
             };
         }
+        if staged == 0 && store.allow_empty.get() {
+            return if branch.is_empty() {
+                "Make an empty commit".to_owned()
+            } else {
+                format!("Empty commit to {branch}")
+            };
+        }
         if staged == 0 {
             "Stage changes to commit".to_owned()
         } else if branch.is_empty() {
@@ -366,12 +385,12 @@ pub(super) fn commit_form(store: Store) -> View {
         .border_r_1()
         .border_b_1()
         .border_color(theme::BORDER)
-        .child(last_commit(store))
+        .child(commit_bar(store))
         .child(
             row().h(ui::ROW_HEIGHT + ui::EDGE).child(
                 ui::text_field(store.summary)
                     .flex_1()
-                    .placeholder("Summary")
+                    .placeholder("Summary (required)")
                     .label("Commit summary")
                     .test_id("commit-summary")
                     .on_submit(move |_: &str| store.commit()),
@@ -380,17 +399,18 @@ pub(super) fn commit_form(store: Store) -> View {
         .child(
             row().child(
                 ui::text_area(store.description)
-                    .placeholder("Description")
+                    .placeholder("Description (optional)")
                     .label("Commit description")
                     .test_id("commit-description"),
             ),
         )
         .child(
-            row().h(ui::ROW_HEIGHT + ui::EDGE).child(
+            row().h(ui::ROW_HEIGHT + ui::EDGE).bg(theme::SURFACE).child(
                 ui::button(says, Tone::Accent)
                     .flex_1()
                     .min_w(px(0.0))
                     .justify_center()
+                    .hover(|style| style.bg(theme::PANEL))
                     .label("Commit")
                     .test_id("commit")
                     .disabled(move || !store.can_commit())
@@ -406,45 +426,42 @@ pub(super) fn commit_form(store: Store) -> View {
 /// and its message in the form. Both rewrite the commit, so neither is
 /// offered once a remote has it, nor for a merge: the line then says which
 /// in place of the commit's age. Absent before the first commit.
-fn last_commit(store: Store) -> impl IntoElement {
+/// The bar over the form that makes the next commit: who makes it (their
+/// GitHub picture, where GitHub has one), the commit it goes on, with its
+/// summary and when it was made, and the menu of what changes the next
+/// commit ([`commit_options`]). Where the last commit is not to be
+/// rewritten, the line says why in place of its age.
+fn commit_bar(store: Store) -> View {
     let refused = move || store.rewrite_refused();
-    let waits = move || refused().is_some() || store.waiting();
     let summary = move || {
         store
             .last
             .with(|last| last.as_ref().map(|last| last.summary.clone()))
-            .unwrap_or_default()
+            .unwrap_or_else(|| "No commits yet".to_owned())
     };
-    let note = move || match refused() {
-        Some(why) => why.to_owned(),
-        None => store.last.with(|last| {
-            last.as_ref()
-                .map(|last| format::ago(format::now(), last.time))
-                .unwrap_or_default()
-        }),
+    let note = move || {
+        let Some(time) = store.last.with(|last| last.as_ref().map(|last| last.time)) else {
+            return String::new();
+        };
+        refused().map_or_else(|| format::ago(format::now(), time), str::to_owned)
     };
-    let hint = move || match refused() {
+    let hint = move || match refused().filter(|_| store.last.with(Option::is_some)) {
         Some(why) => format!(
             "{}\nNot amended or undone here: {why}. Both would rewrite it.",
             summary()
         ),
         None => summary(),
     };
-    let mark = move || {
-        if store.amend.get() {
-            Mark::Checked
-        } else {
-            Mark::Unchecked
-        }
-    };
-    let line = view()
+    view()
         .test_id("last-commit")
         .h(LINE)
         .w_full()
         .flex_none()
         .flex_row()
+        .bg(theme::SURFACE)
         .border_t_1()
         .border_color(theme::BORDER)
+        .child(committer(store))
         .child(
             view()
                 .h_full()
@@ -477,56 +494,148 @@ fn last_commit(store: Store) -> impl IntoElement {
                         }),
                 ),
         )
+        .child(commit_options(store))
+}
+
+/// The bar's first cell: the GitHub picture of whoever Git's config says
+/// commits ([`crate::git::Identity::avatar_url`]), with who that is in its
+/// tooltip. Absent without an address, and once GitHub has none to give
+/// (or cannot be reached).
+fn committer(store: Store) -> View {
+    let url = move || {
+        store
+            .identity
+            .with(|identity| identity.avatar_url(AVATAR_PIXELS))
+    };
+    let failed = signal(None::<String>);
+    let shows = move || {
+        let url = url();
+        url.is_some() && failed.get() != url
+    };
+    let who = move || {
+        store.identity.with(|identity| {
+            match (identity.name.is_empty(), identity.email.is_empty()) {
+                (false, false) => format!("{} <{}>", identity.name, identity.email),
+                (true, _) => identity.email.clone(),
+                (false, true) => identity.name.clone(),
+            }
+        })
+    };
+    view()
+        .test_id("committer")
+        .h_full()
+        .w(ui::LINE_HEIGHT)
+        .flex_none()
+        .flex()
+        .items_center()
+        .justify_center()
+        .border_r_1()
+        .border_color(theme::BORDER)
+        .label(move || format!("Committing as {}", who()))
+        .tooltip(ui::hint(move || format!("Committing as {}", who())))
+        .style_when(move || !shows(), |style| style.hidden())
         .child(
-            view()
-                .h_full()
-                .flex_none()
-                .flex()
-                .items_center()
-                .gap(LAST_GAP)
-                .px(LAST_PADDING)
-                .border_l_1()
-                .border_color(theme::BORDER)
-                .role(AccessibilityRole::Checkbox)
-                .label("Amend the last commit")
-                .test_id("amend")
-                .accessibility_state(move || AccessibilityState {
-                    checked: Some(mark().checked()),
-                    disabled: waits(),
-                    ..Default::default()
-                })
-                .disabled(waits)
-                .transition_colors()
-                .hover(|style| style.bg(theme::SURFACE))
-                .active(|style| style.bg(theme::BORDER))
-                .focus_visible(|style| style.outline(ui::EDGE).outline_color(theme::ACCENT))
-                .disabled_style(|style| style.opacity(0.5))
-                .tooltip(ui::hint(|| {
-                    "The next commit takes the last one's place, with its message to edit"
-                        .to_owned()
-                }))
-                .on_press(move || store.set_amend(!store.amend.get_untracked()))
-                .child(text("Amend").number_of_lines(1))
-                .child(ui::check_mark(mark)),
+            image(move || url().unwrap_or_default())
+                .w(AVATAR_SIZE)
+                .h(AVATAR_SIZE)
+                .flex_shrink_0()
+                .rounded(AVATAR_RADIUS)
+                .on_error(move |_: &str| failed.set(url())),
+        )
+}
+
+/// The bar's last cell and its menu: what changes the next commit, and the
+/// one thing done to the last. `Amend` is a check: while it is on, the form
+/// holds that commit's message and the next commit takes its place.
+/// `Allow empty` lets the next commit change nothing. Both are for the one
+/// commit. `Undo` takes the last commit back, its changes staged again and
+/// its message in the form. Amending and undoing rewrite the commit, so
+/// neither is offered once a remote has it, nor for a merge (the bar says
+/// which). The cell reads in the accent while an option is on, and its
+/// tooltip names the options that are.
+fn commit_options(store: Store) -> impl IntoElement {
+    let rewrites = move || store.rewrite_refused().is_some() || store.waiting();
+    let mark = |on: Signal<bool>| {
+        move || {
+            if on.get() {
+                Mark::Checked
+            } else {
+                Mark::Unchecked
+            }
+        }
+    };
+    let checks = |row: MenuRow, on: Signal<bool>| {
+        row.checked(move || Some(on.get()))
+            .justify_between()
+            .gap(LAST_GAP)
+            .child(ui::check_mark(mark(on)))
+    };
+    let on = move || {
+        let mut on = Vec::new();
+        if store.amend.get() {
+            on.push("amending the last commit");
+        }
+        if store.allow_empty.get() {
+            on.push("allowing an empty commit");
+        }
+        on
+    };
+    let said = move || match on().as_slice() {
+        [] => "Commit options".to_owned(),
+        on => format::capitalized(&on.join(", ")),
+    };
+    let trigger = ui::icon_cell(Icon::Options, ui::LINE_HEIGHT)
+        .border_l_1()
+        .border_color(theme::BORDER)
+        .text_color(move || {
+            if on().is_empty() {
+                theme::TEXT_MUTED.get()
+            } else {
+                theme::ACCENT.get()
+            }
+        })
+        .hover(|style| style.bg(theme::PANEL))
+        .label(move || match on().as_slice() {
+            [] => "Commit options".to_owned(),
+            on => format!("Commit options: {}", on.join(", ")),
+        })
+        .test_id("commit-options")
+        .tooltip(ui::hint(said));
+
+    ui::bar_menu(trigger)
+        .child(
+            checks(
+                ui::menu_row("Amend last commit", move || {
+                    store.set_amend(!store.amend.get_untracked());
+                }),
+                store.amend,
+            )
+            .disabled(rewrites)
+            .test_id("amend")
+            .tooltip(ui::hint(|| {
+                "The next commit takes the last one's place, with its message to edit".to_owned()
+            })),
         )
         .child(
-            ui::button("Undo", Tone::Normal)
-                .w(UNDO_WIDTH)
-                .flex_none()
-                .justify_center()
-                .border_l_1()
-                .border_color(theme::BORDER)
-                .label("Undo the last commit")
+            checks(
+                ui::menu_row("Allow empty commit", move || {
+                    store.allow_empty.set(!store.allow_empty.get_untracked());
+                }),
+                store.allow_empty,
+            )
+            .disabled(move || store.waiting() || store.operation_kind().is_some())
+            .test_id("allow-empty")
+            .tooltip(ui::hint(|| {
+                "The next commit may change nothing: no file needs to be staged".to_owned()
+            })),
+        )
+        .child(
+            ui::group_start(ui::menu_row("Undo last commit", move || store.undo_commit()))
+                .disabled(rewrites)
                 .test_id("undo-commit")
-                .disabled(waits)
                 .tooltip(ui::hint(|| {
                     "Takes the last commit back: its changes are staged again, its message is in the form"
                         .to_owned()
-                }))
-                .on_press(move || store.undo_commit()),
-        );
-    line.style_when(
-        move || store.last.with(|last| last.is_none()),
-        |style| style.hidden(),
-    )
+                })),
+        )
 }

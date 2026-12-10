@@ -786,6 +786,7 @@ fn the_last_commit_is_amended_and_undone_from_the_commit_form() {
     // Amending: the form holds the commit's message, and the commit made
     // from it takes that commit's place.
     app.type_text("id:commit-summary", "A draft").unwrap();
+    app.press("id:commit-options").unwrap();
     app.press("id:amend").unwrap();
     app.wait_for("Amend the last commit").unwrap();
     app.type_text("id:commit-summary", " for later").unwrap();
@@ -802,6 +803,7 @@ fn the_last_commit_is_amended_and_undone_from_the_commit_form() {
 
     // Undoing: the commit is gone, its change is staged, and its message
     // is in the form, so a press commits it again.
+    app.press("id:commit-options").unwrap();
     app.press("id:undo-commit").unwrap();
     app.wait_for("Undid “Add notes for later”: its changes are staged again.")
         .unwrap();
@@ -814,6 +816,28 @@ fn the_last_commit_is_amended_and_undone_from_the_commit_form() {
         repo.log(&LogFilter::default(), 0, PAGE).unwrap()[0].summary,
         "Add notes for later"
     );
+}
+
+#[test]
+fn an_empty_commit_is_made_once_the_options_allow_it() {
+    let (_dir, repo) = seeded();
+    let mut app = start(Some(repo.root()));
+    app.wait_for("id:last-commit").unwrap();
+    app.wait_for("Stage changes to commit").unwrap();
+    app.type_text("id:commit-summary", "Mark the release")
+        .unwrap();
+    assert!(app.press("id:commit").is_err());
+
+    app.press("id:commit-options").unwrap();
+    app.press("id:allow-empty").unwrap();
+    app.wait_for("Empty commit to main").unwrap();
+    app.press("id:commit").unwrap();
+    app.wait_for("Committed “Mark the release”.").unwrap();
+    let log = repo.log(&LogFilter::default(), 0, PAGE).unwrap();
+    assert_eq!(log.len(), 2);
+    assert_eq!(log[0].summary, "Mark the release");
+    // The option was for the one commit.
+    app.wait_for("Stage changes to commit").unwrap();
 }
 
 #[test]
@@ -830,6 +854,7 @@ fn a_pushed_commit_is_neither_amended_nor_undone() {
     let mut app = start(Some(repo.root()));
     app.wait_for("label:Publish branch").unwrap();
     // Only here so far: both are offered.
+    app.press("id:commit-options").unwrap();
     app.press("id:amend").unwrap();
     app.wait_for("Amend the last commit").unwrap();
     app.press("id:sync").unwrap();
@@ -838,6 +863,7 @@ fn a_pushed_commit_is_neither_amended_nor_undone() {
     // which was on, is off.
     app.wait_for("already pushed").unwrap();
     app.wait_for("Stage changes to commit").unwrap();
+    app.press("id:commit-options").unwrap();
     assert!(app.press("id:amend").is_err());
     assert!(app.press("id:undo-commit").is_err());
     assert_eq!(repo.log(&LogFilter::default(), 0, PAGE).unwrap().len(), 1);
@@ -908,6 +934,8 @@ fn a_folder_that_is_no_repository_is_made_one_from_the_form() {
     let made = Repo::open(folder.path()).unwrap();
     assert!(made.last_commit().unwrap().is_none());
     // No commit yet: there is none to amend or undo.
+    app.wait_for("No commits yet").unwrap();
+    app.press("id:commit-options").unwrap();
     assert!(app.press("id:undo-commit").is_err());
 }
 

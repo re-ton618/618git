@@ -24,6 +24,8 @@ pub(crate) enum Icon {
     /// Back from maximized.
     Restore,
     Close,
+    /// Options that change what an action does.
+    Options,
 }
 
 impl Icon {
@@ -49,6 +51,9 @@ impl Icon {
             Self::Maximize => r#"<rect x="5" y="5" width="14" height="14"/>"#,
             Self::Restore => r#"<path d="M5 9h10v10H5z"/><path d="M9 9V5h10v10h-4"/>"#,
             Self::Close => r#"<path d="M18 6 6 18M6 6l12 12"/>"#,
+            Self::Options => {
+                r#"<path d="M20 7h-9"/><path d="M14 17H5"/><circle cx="17" cy="17" r="3"/><circle cx="7" cy="7" r="3"/>"#
+            }
         }
     }
 

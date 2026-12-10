@@ -202,6 +202,56 @@ pub(crate) struct LastCommit {
     pub pushed: bool,
 }
 
+/// Who the next commit is by: Git's `user.name` and `user.email` where
+/// the repository is, either one empty where it is not set.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(crate) struct Identity {
+    pub name: String,
+    pub email: String,
+}
+
+impl Identity {
+    /// The picture GitHub shows for the address, `size` pixels square, as
+    /// GitHub Desktop asks for it: by the account's id (or login) for one
+    /// of GitHub's private `noreply` addresses, by the address otherwise.
+    /// `None` without an address.
+    pub(crate) fn avatar_url(&self, size: u32) -> Option<String> {
+        const AVATARS: &str = "https://avatars.githubusercontent.com";
+        let email = self.email.trim();
+        if email.is_empty() {
+            return None;
+        }
+        let lower = email.to_ascii_lowercase();
+        if let Some(user) = lower.strip_suffix("@users.noreply.github.com") {
+            let url = match user.split_once('+') {
+                Some((id, _)) if !id.is_empty() && id.bytes().all(|b| b.is_ascii_digit()) => {
+                    format!("{AVATARS}/u/{id}?s={size}")
+                }
+                _ => format!("{AVATARS}/{}?s={size}", url_encoded(user)),
+            };
+            return Some(url);
+        }
+        Some(format!(
+            "{AVATARS}/u/e?email={}&s={size}",
+            url_encoded(email)
+        ))
+    }
+}
+
+/// `text` as one part of a URL: every byte but the unreserved ones
+/// percent-encoded.
+fn url_encoded(text: &str) -> String {
+    text.bytes()
+        .map(|byte| {
+            if byte.is_ascii_alphanumeric() || b"-._~".contains(&byte) {
+                char::from(byte).to_string()
+            } else {
+                format!("%{byte:02X}")
+            }
+        })
+        .collect()
+}
+
 impl LastCommit {
     /// Why it is not to be amended or undone, where it is not: both rewrite
     /// it, and the app never forces a push nor takes a merge apart.
@@ -308,6 +358,24 @@ impl Repo {
         let output = run::text(self.root(), &["log", "-1", "-z", FORMAT, DATE, id, "--"])?;
         Commit::parse(output.trim_end_matches('\0'))
             .ok_or_else(|| Error::new(format!("There is no commit {id}.")))
+    }
+
+    /// Who commits here, by Git's config: the repository's own, else the
+    /// user's.
+    pub(crate) fn identity(&self) -> Result<Identity> {
+        let read = |key: &str| -> Result<String> {
+            let output = run::run(self.root(), &["config", "--get", key], None)?;
+            // 1: it is not set.
+            Ok(if output.code == 0 {
+                String::from_utf8_lossy(&output.stdout).trim().to_owned()
+            } else {
+                String::new()
+            })
+        };
+        Ok(Identity {
+            name: read("user.name")?,
+            email: read("user.email")?,
+        })
     }
 
     /// The commit that is checked out, or `None` on a branch with no commit
@@ -418,6 +486,30 @@ impl Repo {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_identity_asks_github_for_its_picture_as_desktop_does() {
+        let of = |email: &str| {
+            Identity {
+                name: String::new(),
+                email: email.to_owned(),
+            }
+            .avatar_url(40)
+        };
+        assert_eq!(of(" "), None);
+        assert_eq!(
+            of("12345+ada@users.noreply.github.com").as_deref(),
+            Some("https://avatars.githubusercontent.com/u/12345?s=40")
+        );
+        assert_eq!(
+            of("Ada@users.noreply.github.com").as_deref(),
+            Some("https://avatars.githubusercontent.com/ada?s=40")
+        );
+        assert_eq!(
+            of("ada+git@example.com").as_deref(),
+            Some("https://avatars.githubusercontent.com/u/e?email=ada%2Bgit%40example.com&s=40")
+        );
+    }
 
     #[test]
     fn a_log_record_reads_as_a_commit() {

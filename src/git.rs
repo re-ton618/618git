@@ -38,7 +38,7 @@ pub(crate) use blame::{Blame, BlameCommit, BlameLine, BlameOf};
 pub(crate) use branch::{Branch, Deletion, Merged};
 pub(crate) use diff::{Diff, DiffLine, LineKind, Side};
 pub(crate) use graph::{Graph, GraphRow, MOST_LANES};
-pub(crate) use log::{Commit, CommitDetail, CommitFile, LastCommit, LogFilter, PAGE};
+pub(crate) use log::{Commit, CommitDetail, CommitFile, Identity, LastCommit, LogFilter, PAGE};
 pub(crate) use operation::{Operation, OperationKind, Outcome};
 pub(crate) use setup::{Progress, clone_target};
 pub(crate) use stash::Stash;

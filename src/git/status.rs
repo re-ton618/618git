@@ -353,11 +353,24 @@ impl Repo {
     /// takes the place of the last one, whose id this is, with what that
     /// one held and what is staged now. Refused when the last commit is
     /// another one by now.
+    #[cfg(test)]
     pub(crate) fn commit(
         &self,
         summary: &str,
         description: &str,
         amend: Option<&str>,
+    ) -> Result<()> {
+        self.commit_with(summary, description, amend, false)
+    }
+
+    /// [`Self::commit`], which with `allow_empty` makes a commit that
+    /// changes nothing, as `git commit --allow-empty` does.
+    pub(crate) fn commit_with(
+        &self,
+        summary: &str,
+        description: &str,
+        amend: Option<&str>,
+        allow_empty: bool,
     ) -> Result<()> {
         let summary = summary.trim();
         if summary.is_empty() {
@@ -378,6 +391,9 @@ impl Repo {
                 ));
             }
             args.push("--amend");
+        }
+        if allow_empty {
+            args.push("--allow-empty");
         }
         let output = run::run(self.root(), &args, Some(message.as_bytes()))?;
         if output.code == 0 {
