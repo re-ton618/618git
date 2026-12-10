@@ -1,8 +1,8 @@
-//! The app bar: the window's title bar on Windows, and the one row that
-//! says which repository and branch are open and how they stand against
-//! the remote.
+//! The app bar: the window's title bar on Windows and macOS, and the one
+//! row that says which repository and branch are open and how they stand
+//! against the remote.
 //!
-//! From the left: the wordmark, the repository (its menu lists the ones
+//! From the left: the room macOS draws its traffic lights in, the wordmark, the repository (its menu lists the ones
 //! opened before), the branch (its panel lists the others), the sync cell
 //! (fetch, pull, push or publish, whichever is next; adding a remote while
 //! there is none), the spacer that drags
@@ -12,8 +12,9 @@
 
 use nsh_base::MenuEvent;
 use nsh_core::{
-    desktop::{WindowControl, WindowMode},
-    element::desktop::current_window,
+    desktop::{TitleBarOptions, TitleBarStyle, WindowControl, WindowMode},
+    element::desktop::{current_window, title_bar},
+    platform::Os,
     prelude::*,
 };
 
@@ -27,6 +28,13 @@ use crate::{
 
 /// The bar, its border included.
 const BAR_HEIGHT: Points = px(40.0);
+/// The cell at the bar's left end that macOS's traffic lights sit centered
+/// in, as wide as two icon cells.
+const TRAFFIC_LIGHTS_CELL: f32 = 80.0;
+/// AppKit's traffic lights: from the close button's left to the zoom
+/// button's right, and a button's frame height.
+const TRAFFIC_LIGHTS_SPAN: f32 = 54.0;
+const TRAFFIC_LIGHT_HEIGHT: f32 = 16.0;
 /// At this width or narrower the bar goes compact.
 const COMPACT_AT: f32 = 768.0;
 /// An icon cell, and a compact one.
@@ -47,9 +55,53 @@ const LABEL_GAP: Points = px(8.0);
 const NAME_MAX_WIDTH: Points = px(200.0);
 const NAME_MAX_WIDTH_COMPACT: Points = px(110.0);
 
-/// The app bar. `own_chrome`: it is the window's title bar, and draws the
-/// window's buttons.
-pub(super) fn bar(store: Store, own_chrome: bool) -> impl IntoElement {
+/// Who draws the window's title bar and its buttons.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Chrome {
+    /// The system, above the app (Linux).
+    System,
+    /// The app: the bar is the title bar, the window has no frame, and the
+    /// bar draws minimize, maximize and close (Windows).
+    Drawn,
+    /// The bar is the title bar, drawn around the system's traffic lights
+    /// in a window that keeps its frame (macOS: a borderless window can be
+    /// neither minimized nor put in full screen).
+    TrafficLights,
+}
+
+impl Chrome {
+    pub(super) fn of(os: Os) -> Self {
+        match os {
+            Os::Windows => Self::Drawn,
+            Os::MacOs => Self::TrafficLights,
+            _ => Self::System,
+        }
+    }
+
+    /// The bar is what there is to take the window by.
+    fn drags(self) -> bool {
+        self != Self::System
+    }
+}
+
+/// macOS's title bar, hidden under the app bar: as tall as the bar with the
+/// window's padding above and below it, its traffic lights centered in the
+/// bar's first cell.
+pub(super) fn traffic_lights_title_bar() -> TitleBarOptions {
+    let inset = ui::REGION_GAP.0;
+    let mut options = TitleBarOptions::default();
+    options.style = TitleBarStyle::Hidden;
+    options.height = Some(px(2.0 * inset + BAR_HEIGHT.0));
+    options.controls_offset = Some(point(
+        px(inset + (TRAFFIC_LIGHTS_CELL - TRAFFIC_LIGHTS_SPAN) / 2.0),
+        px(inset + (BAR_HEIGHT.0 - TRAFFIC_LIGHT_HEIGHT) / 2.0),
+    ));
+    options
+}
+
+/// The app bar, as `chrome` has it.
+pub(super) fn bar(store: Store, chrome: Chrome) -> impl IntoElement {
+    let drags = chrome.drags();
     let compact = computed(|| window().width.0 <= COMPACT_AT);
     let has_repo = computed(move || store.repo.with(|repo| repo.is_some()));
     let settings_open = signal(false);
@@ -84,7 +136,7 @@ pub(super) fn bar(store: Store, own_chrome: bool) -> impl IntoElement {
                 WORDMARK_TEXT_SIZE
             }))
             .font_weight(FontWeight::BOLD)
-            .window_drag(own_chrome)
+            .window_drag(drags)
             .child(text("618GIT"))
     });
 
@@ -157,6 +209,7 @@ pub(super) fn bar(store: Store, own_chrome: bool) -> impl IntoElement {
         .border_1()
         .border_color(theme::BORDER)
         .bg(theme::SURFACE)
+        .children(traffic_lights_room(chrome))
         .child(wordmark)
         .child(repository_cell(store, compact))
         .child(of_repo)
@@ -167,10 +220,10 @@ pub(super) fn bar(store: Store, own_chrome: bool) -> impl IntoElement {
                 .h_full()
                 .border_l_1()
                 .border_color(theme::BORDER)
-                .window_drag(own_chrome),
+                .window_drag(drags),
         )
         .child(settings)
-        .child(window_buttons(own_chrome, compact))
+        .child(window_buttons(chrome == Chrome::Drawn, compact))
         // Outside the bar's `dynamic`s, so a panel survives the bar going
         // compact under it.
         .child(dynamic(move || {
@@ -428,6 +481,23 @@ fn sync_cell(store: Store, compact: Memo<bool>, remote_open: Signal<bool>) -> Vi
                 .number_of_lines(1)
                 .style_when(move || count().is_empty(), |style| style.hidden()),
         )
+}
+
+/// The cell macOS draws its traffic lights centered in
+/// ([`traffic_lights_title_bar`] places them), with its own right edge. In
+/// full screen, where the title bar is the system's, it goes.
+fn traffic_lights_room(chrome: Chrome) -> Option<View> {
+    (chrome == Chrome::TrafficLights).then(|| {
+        view()
+            .test_id("traffic-lights")
+            .h_full()
+            .w(px(TRAFFIC_LIGHTS_CELL))
+            .flex_none()
+            .border_r_1()
+            .border_color(theme::BORDER)
+            .window_drag(true)
+            .style_when(move || title_bar().left.0 <= 0.0, |style| style.hidden())
+    })
 }
 
 /// The window's buttons, where the app draws them: amber, green and red

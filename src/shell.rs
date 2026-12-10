@@ -32,10 +32,10 @@ mod tests;
 mod welcome;
 mod window_frame;
 
+use app_bar::Chrome;
 use nsh_core::{
     desktop::{TitleBarOptions, WindowAttributes, WindowFrameStyle},
     element::desktop::current_window,
-    platform::Os,
     prelude::*,
 };
 
@@ -60,17 +60,19 @@ pub(crate) fn shell() -> impl IntoElement {
     let store = Store::new();
 
     // On Windows the app bar is the title bar: the window drops the
-    // system's frame and the bar draws minimize, maximize and close. macOS
-    // and Linux keep the system's title bar.
-    let own_chrome = os() == Os::Windows;
+    // system's frame and the bar draws minimize, maximize and close. On
+    // macOS it is too, drawn around the system's traffic lights over a
+    // hidden title bar; the system resizes the window. Linux keeps the
+    // system's title bar.
+    let chrome = Chrome::of(os());
     let main_window = current_window();
     let mut attributes = WindowAttributes::default();
     attributes.title = Some(TITLE.to_owned());
     attributes.min_size = Some(Some(size(px(MIN_WINDOW_SIZE.0), px(MIN_WINDOW_SIZE.1))));
-    if own_chrome {
-        attributes.frame = Some(WindowFrameStyle::None);
-    } else {
-        attributes.title_bar = Some(TitleBarOptions::default());
+    match chrome {
+        Chrome::Drawn => attributes.frame = Some(WindowFrameStyle::None),
+        Chrome::TrafficLights => attributes.title_bar = Some(app_bar::traffic_lights_title_bar()),
+        Chrome::System => attributes.title_bar = Some(TitleBarOptions::default()),
     }
     main_window.set(attributes);
 
@@ -116,10 +118,10 @@ pub(crate) fn shell() -> impl IntoElement {
         .text_color(theme::TEXT)
         .font_family("IBM Plex Mono")
         .text_size(TEXT_SIZE)
-        .child(app_bar::bar(store, own_chrome))
+        .child(app_bar::bar(store, chrome))
         .child(body)
         .children(
-            own_chrome
+            (chrome == Chrome::Drawn)
                 .then(window_frame::resize_edges)
                 .into_iter()
                 .flatten(),
