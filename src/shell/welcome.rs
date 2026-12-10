@@ -41,6 +41,7 @@ pub(super) fn form(store: Store) -> View {
                 store.entry.set(entry);
                 store.opening.set(None);
                 store.creatable.set(None);
+                store.missing.set(None);
             })
     };
     let choose = view()
@@ -73,14 +74,42 @@ pub(super) fn form(store: Store) -> View {
                     }))
                     .on_press(move || store.create_repository())
             });
-            view()
+            let strip = view()
                 .w_full()
                 .flex_none()
                 .flex_row()
                 .border_t_1()
                 .border_color(theme::BORDER)
                 .child(ui::strip(said.text, said.voice).flex_1().min_w(px(0.0)))
-                .children(create)
+                .children(create);
+            // A remembered repository whose folder is gone: where it is
+            // now, or out of the app.
+            let missing = store.missing.get().map(|path| {
+                row()
+                    .child(
+                        ui::button("Locate…", Tone::Accent)
+                            .flex_1()
+                            .justify_center()
+                            .label("Choose where the repository is now")
+                            .test_id("locate-repository")
+                            .on_press(move || store.locate_missing()),
+                    )
+                    .child(
+                        ui::button("Remove from 618git", Tone::Normal)
+                            .flex_1()
+                            .justify_center()
+                            .border_l_1()
+                            .border_color(theme::BORDER)
+                            .test_id("remove-missing")
+                            .on_press(move || store.remove_repository(&path)),
+                    )
+            });
+            view()
+                .w_full()
+                .flex_none()
+                .flex_col()
+                .child(strip)
+                .children(missing)
         })
     });
     let cloning = computed(move || store.cloning.with(|cloning| cloning.is_some()));
@@ -310,13 +339,14 @@ fn clone_rows(store: Store) -> View {
 }
 
 /// A repository opened before: its name and where it is, which open it
-/// again, and the `×` that forgets it. The secondary button opens its
-/// menu.
+/// again, and the `×` that removes it from the app. The secondary button
+/// opens its menu, which can also move its folder to the Trash.
 fn remembered(store: Store, path: String) -> impl IntoElement {
     let name = name_of(&path.replace('\\', "/")).to_owned();
-    let (opened, forgotten, whole) = (path.clone(), path.clone(), path.clone());
+    let (opened, forgotten, trashed, whole) =
+        (path.clone(), path.clone(), path.clone(), path.clone());
     let open = move || store.open(PathBuf::from(opened.clone()));
-    let forget = move || store.forget_recent(&forgotten);
+    let forget = move || store.remove_repository(&forgotten);
     let shown = path.clone();
     let face = row()
         .child(
@@ -353,7 +383,7 @@ fn remembered(store: Store, path: String) -> impl IntoElement {
                 .justify_center()
                 .border_l_1()
                 .border_color(theme::BORDER)
-                .label("Forget this repository")
+                .label("Remove from 618git")
                 .on_press(forget.clone()),
         );
 
@@ -363,5 +393,11 @@ fn remembered(store: Store, path: String) -> impl IntoElement {
             "Show in file manager",
             move || drop(reveal_path(PathBuf::from(shown.clone()))),
         )))
-        .child(ui::menu_row("Forget", forget))
+        .child(ui::group_start(ui::menu_row("Remove from 618git", forget)))
+        .child(
+            ui::menu_row("Remove and move to Trash…", move || {
+                store.ask_trash(&trashed)
+            })
+            .text_color(theme::DANGER),
+        )
 }

@@ -1361,3 +1361,73 @@ fn changes_are_stashed_shown_applied_popped_and_dropped() {
     assert!(repo.stashes().unwrap().is_empty());
     assert!(repo.absolute("notes.txt").exists());
 }
+
+/// The app with `open` open, and `recent` remembered.
+fn start_with(open: &Path, recent: &[&Path]) -> Headless {
+    let recent: Vec<String> = recent
+        .iter()
+        .map(|path| path.display().to_string())
+        .collect();
+    let settings = serde_json::json!({ "open": open.display().to_string(), "recent": recent });
+    let saved = Some((SETTINGS_KEY.to_owned(), settings.to_string()));
+    Headless::start(desktop(MemoryStorage::new(saved))).unwrap()
+}
+
+#[test]
+fn a_repository_is_removed_from_the_app_and_its_folder_stays() {
+    let (_a_dir, a) = seeded();
+    let (_b_dir, b) = seeded();
+    let mut app = start_with(a.root(), &[a.root(), b.root()]);
+    app.wait_for("id:changes").unwrap();
+
+    // The secondary button on a repository of the bar's menu opens its own.
+    // Moving one to the Trash asks first; cancelling keeps it.
+    let row = b.name();
+    app.press("id:repository").unwrap();
+    app.wait_for(&row).unwrap();
+    app.right_click(&row).unwrap();
+    app.wait_for("Remove and move to Trash…").unwrap();
+    app.press("Remove and move to Trash…").unwrap();
+    app.wait_for("id:confirm-trash").unwrap();
+    app.press("id:trash-cancel").unwrap();
+    app.wait_for_gone("id:confirm-trash", nsh_testing::WAIT)
+        .unwrap();
+    assert!(b.root().exists());
+
+    // Removed from the app, the folder stays where it is.
+    app.press("id:repository").unwrap();
+    app.wait_for(&row).unwrap();
+    app.right_click(&row).unwrap();
+    app.wait_for("Remove from 618git").unwrap();
+    app.press("Remove from 618git").unwrap();
+    app.wait_for_gone("Remove from 618git", nsh_testing::WAIT)
+        .unwrap();
+    if !app.shows("Clone repository…") {
+        app.press("id:repository").unwrap();
+        app.wait_for("Clone repository…").unwrap();
+    }
+    assert!(!app.shows(&row));
+    assert!(b.root().exists());
+    app.wait_for("id:changes").unwrap();
+}
+
+#[test]
+fn a_repository_gone_from_under_the_app_is_located_or_removed() {
+    let (_dir, repo) = seeded();
+    let (_other_dir, other) = seeded();
+    let mut app = start_with(repo.root(), &[repo.root(), other.root()]);
+    app.wait_for("id:changes").unwrap();
+
+    std::fs::remove_dir_all(repo.root()).unwrap();
+    app.press_key("f5").unwrap();
+    app.wait_for("id:locate-repository").unwrap();
+    app.wait_for("text:/is no longer at/").unwrap();
+    app.wait_for(&format!("id:recent-{}", repo.name())).unwrap();
+
+    app.press("id:remove-missing").unwrap();
+    app.wait_for_gone("id:locate-repository", nsh_testing::WAIT)
+        .unwrap();
+    assert!(app.press(&format!("id:recent-{}", repo.name())).is_err());
+    app.wait_for(&format!("id:recent-{}", other.name()))
+        .unwrap();
+}

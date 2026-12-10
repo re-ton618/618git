@@ -29,6 +29,7 @@ mod sidebar;
 mod stashes;
 #[cfg(test)]
 mod tests;
+mod trash;
 mod welcome;
 mod window_frame;
 

@@ -278,6 +278,11 @@ fn asked_for() -> Option<PathBuf> {
         .filter(|path| path.is_dir())
 }
 
+/// The name a remembered repository's `path` shows as: its folder's.
+fn name_of_path(path: &str) -> String {
+    git::name_of(&path.replace('\\', "/")).to_owned()
+}
+
 /// The app's state. `Copy`: a handle of signals, as each of them is.
 #[derive(Clone, Copy)]
 pub(crate) struct Store {
@@ -301,6 +306,13 @@ pub(crate) struct Store {
     /// The folder the last try to open found to be no repository: one can
     /// be made in it.
     pub creatable: Signal<Option<PathBuf>>,
+    /// A remembered repository whose folder is gone (moved, or deleted
+    /// outside the app), as it is remembered: the entry form asks where it
+    /// is now, or removes it from the app.
+    pub missing: Signal<Option<String>>,
+    /// The remembered repository the user asked to move to the Trash, until
+    /// they confirm.
+    pub trashing: Signal<Option<String>>,
     /// The clone that is running: how far Git says it is.
     pub cloning: Signal<Option<Progress>>,
     /// Set to stop the clone that is running.
@@ -431,6 +443,8 @@ impl Store {
             opening: signal(None),
             entry: signal(Entry::Open),
             creatable: signal(None),
+            missing: signal(None),
+            trashing: signal(None),
             cloning: signal(None),
             clone_stop: signal(Stop::default()),
             status: signal(Rc::default()),
@@ -635,6 +649,12 @@ impl Store {
 
     /// Opens the repository `path` is in, and remembers it.
     pub(crate) fn open(self, path: PathBuf) {
+        self.open_as(path, None);
+    }
+
+    /// [`Self::open`], in place of the remembered repository `replaces`
+    /// once it opens: where a missing one is now.
+    fn open_as(self, path: PathBuf, replaces: Option<String>) {
         self.creatable.set(None);
         self.opening
             .set(Some(Said::new(Voice::Plain, "Opening the repository…")));
@@ -647,8 +667,17 @@ impl Store {
                     .unwrap_or_else(|error| Err(git::Error::new(error.to_string())));
                 self.restoring.set(false);
                 match result {
-                    Ok(repo) => self.opened(repo),
+                    Ok(repo) => self.opened(repo, replaces),
                     Err(error) => {
+                        let remembered = asked.display().to_string();
+                        if !asked.exists()
+                            && self
+                                .recent
+                                .with_untracked(|recent| recent.contains(&remembered))
+                        {
+                            self.lost(remembered);
+                            return;
+                        }
                         let why = error.to_string();
                         // A folder that is no repository can become one.
                         let plain = asked.is_dir() && why.ends_with("is not a Git repository.");
@@ -676,7 +705,7 @@ impl Store {
                     .await
                     .unwrap_or_else(|error| Err(git::Error::new(error.to_string())));
                 match result {
-                    Ok(repo) => self.opened(repo),
+                    Ok(repo) => self.opened(repo, None),
                     Err(error) => self.not_opened(error.to_string()),
                 }
             });
@@ -737,7 +766,7 @@ impl Store {
                 match result {
                     Ok(repo) => {
                         self.entry.set(Entry::Open);
-                        self.opened(repo);
+                        self.opened(repo, None);
                     }
                     Err(error) => self
                         .opening
@@ -774,15 +803,19 @@ impl Store {
         }
     }
 
-    fn opened(self, repo: Repo) {
+    fn opened(self, repo: Repo, replaces: Option<String>) {
         let path = repo.root().display().to_string();
         storage::update_settings(|settings| {
+            if let Some(old) = &replaces {
+                settings.recent.retain(|known| known != old);
+            }
             settings.remember(&path);
             settings.open = Some(path.clone());
         });
         batch(|| {
             self.recent.set(storage::load_settings().recent);
             self.opening.set(None);
+            self.missing.set(None);
             self.forget();
             self.repo.set(Some(repo));
         });
@@ -872,6 +905,120 @@ impl Store {
     pub(crate) fn forget_recent(self, path: &str) {
         storage::update_settings(|settings| settings.recent.retain(|known| known != path));
         self.recent.set(storage::load_settings().recent);
+    }
+
+    /// The remembered repository `path` is gone from where it was: it
+    /// closes, and the entry form asks where it is now.
+    fn lost(self, path: String) {
+        let name = name_of_path(&path);
+        storage::update_settings(|settings| settings.open = None);
+        batch(|| {
+            self.forget();
+            self.repo.set(None);
+            self.creatable.set(None);
+            self.entry.set(Entry::Open);
+            self.opening.set(Some(Said::new(
+                Voice::Failed,
+                format!("{name} is no longer at {path}. Locate it, or remove it from 618git."),
+            )));
+            self.missing.set(Some(path));
+        });
+    }
+
+    /// Asks where the missing repository is now, in the system's dialog,
+    /// and opens it there in its place.
+    pub(crate) fn locate_missing(self) {
+        let Some(old) = self.missing.get_untracked() else {
+            return;
+        };
+        let dialog = OpenDialog::folders()
+            .title(format!("Locate {}", name_of_path(&old)))
+            .button_label("Open");
+        self.owner.run(|| {
+            spawn(async move {
+                match pick_paths(dialog).await {
+                    Ok(picked) => {
+                        if let Some(path) = picked.into_iter().flatten().next() {
+                            self.open_as(path, Some(old));
+                        }
+                    }
+                    Err(error) => {
+                        self.not_opened(format!("The folder dialog did not open: {error}."));
+                    }
+                }
+            });
+        });
+    }
+
+    /// Removes the remembered repository `path` from the app, closing it
+    /// where it is the open one; its folder stays where it is.
+    pub(crate) fn remove_repository(self, path: &str) {
+        let is_open = self.repo.with_untracked(|repo| {
+            repo.as_ref()
+                .is_some_and(|repo| repo.root().display().to_string() == path)
+        });
+        if is_open {
+            self.close();
+        }
+        if self
+            .missing
+            .with_untracked(|missing| missing.as_deref() == Some(path))
+        {
+            batch(|| {
+                self.missing.set(None);
+                self.opening.set(None);
+            });
+        }
+        self.forget_recent(path);
+    }
+
+    /// Asks before moving the remembered repository `path`'s folder to the
+    /// Trash ([`Self::answer_trash`]).
+    pub(crate) fn ask_trash(self, path: &str) {
+        self.trashing.set(Some(path.to_owned()));
+    }
+
+    /// The answer to [`Self::ask_trash`]: confirmed, the repository is
+    /// removed from the app and its folder goes to the Trash.
+    pub(crate) fn answer_trash(self, confirmed: bool) {
+        let Some(path) = self.trashing.get_untracked() else {
+            return;
+        };
+        self.trashing.set(None);
+        if !confirmed {
+            return;
+        }
+        let name = name_of_path(&path);
+        self.remove_repository(&path);
+        // A folder already gone has nothing to move: it is removed only.
+        if !std::path::Path::new(&path).exists() {
+            self.tell(Voice::Passed, format!("Removed {name} from 618git."));
+            return;
+        }
+        let trashed = move_to_trash(PathBuf::from(&path));
+        self.owner.run(|| {
+            spawn(async move {
+                match trashed.await {
+                    Ok(_) => self.tell(Voice::Passed, format!("Moved {name} to the Trash.")),
+                    Err(error) => self.tell(
+                        Voice::Failed,
+                        format!(
+                            "{name} was removed from 618git, but its folder could not be moved to the Trash: {error}"
+                        ),
+                    ),
+                }
+            });
+        });
+    }
+
+    /// Says `text` where the user is looking: the sidebar's strip while a
+    /// repository is open, else the entry form.
+    fn tell(self, voice: Voice, text: String) {
+        if self.repo.with_untracked(|repo| repo.is_some()) {
+            self.say(voice, text);
+        } else {
+            self.opening.set(Some(Said::new(voice, text)));
+        }
     }
 
     // ----- the working tree --------------------------------------------
@@ -964,7 +1111,16 @@ impl Store {
                     after();
                 }
                 Err(error) => {
-                    self.say(Voice::Failed, error.to_string());
+                    // The folder went away under the app: ask where it is.
+                    let gone = self.repo.with_untracked(|repo| {
+                        repo.as_ref()
+                            .map(|repo| repo.root().to_owned())
+                            .filter(|root| !root.exists())
+                    });
+                    match gone {
+                        Some(root) => self.lost(root.display().to_string()),
+                        None => self.say(Voice::Failed, error.to_string()),
+                    }
                     after();
                 }
             },

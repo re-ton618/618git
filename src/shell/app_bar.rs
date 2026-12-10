@@ -18,7 +18,7 @@ use nsh_core::{
     prelude::*,
 };
 
-use super::{branches, remote, settings};
+use super::{branches, remote, settings, trash};
 use crate::{
     git::name_of,
     store::{Store, Sync},
@@ -110,6 +110,7 @@ pub(super) fn bar(store: Store, chrome: Chrome) -> impl IntoElement {
     let bar_ref = element_ref();
     let branch_ref = element_ref();
     let sync_ref = element_ref();
+    let repository_ref = element_ref();
     // The panel that adds a remote goes when there is one to talk to.
     effect(move || {
         if store.remotes.with(|remotes| !remotes.is_empty()) {
@@ -211,7 +212,7 @@ pub(super) fn bar(store: Store, chrome: Chrome) -> impl IntoElement {
         .bg(theme::SURFACE)
         .children(traffic_lights_room(chrome))
         .child(wordmark)
-        .child(repository_cell(store, compact))
+        .child(repository_cell(store, compact, &repository_ref))
         .child(of_repo)
         // What is left of the bar is what there is to take the window by.
         .child(
@@ -234,6 +235,12 @@ pub(super) fn bar(store: Store, chrome: Chrome) -> impl IntoElement {
         .child(dynamic(move || {
             (remote_open.get() && has_repo.get())
                 .then(|| remote::panel(store, &sync_ref, move || remote_open.set(false)))
+        }))
+        .child(dynamic(move || {
+            store
+                .trashing
+                .with(Option::is_some)
+                .then(|| trash::panel(store, &repository_ref, move || store.answer_trash(false)))
         }))
         .child(dynamic(move || {
             settings_open
@@ -300,9 +307,10 @@ fn label_cell(
 }
 
 /// The repository's cell and its menu: the repositories opened before (the
-/// open one in the accent), then opening another, and what can be done
-/// with the open one.
-fn repository_cell(store: Store, compact: Memo<bool>) -> impl IntoElement {
+/// open one in the accent; the secondary button on one opens its own menu,
+/// which removes it from the app, or moves its folder to the Trash too),
+/// then opening another, and what can be done with the open one.
+fn repository_cell(store: Store, compact: Memo<bool>, cell_ref: &ElementRef) -> impl IntoElement {
     let open = signal(false);
     let has_repo = move || store.repo.with(|repo| repo.is_some());
     let name = move || {
@@ -319,6 +327,7 @@ fn repository_cell(store: Store, compact: Memo<bool>) -> impl IntoElement {
         })
     };
     let trigger = label_cell(Icon::Repository, name, move || open.get(), compact)
+        .element_ref(cell_ref)
         .border_l_1()
         .border_color(theme::BORDER)
         .label(move || format!("Repository, {}", name()))
@@ -339,18 +348,39 @@ fn repository_cell(store: Store, compact: Memo<bool>) -> impl IntoElement {
                 move || root() == path
             };
             let shown = name_of(&path.replace('\\', "/")).to_owned();
-            let opened = path.clone();
-            ui::menu_row(shown, move || {
-                store.open(std::path::PathBuf::from(opened.clone()))
-            })
-            .text_color(move || {
-                if current() {
-                    theme::ACCENT.get()
-                } else {
-                    theme::TEXT.get()
-                }
-            })
-            .tooltip(ui::hint(move || path.clone()))
+            let (opened, revealed, removed, trashed, whole) = (
+                path.clone(),
+                path.clone(),
+                path.clone(),
+                path.clone(),
+                path.clone(),
+            );
+            let open = move || store.open(std::path::PathBuf::from(opened.clone()));
+            let row = ui::menu_row(shown.clone(), open.clone())
+                .text_color(move || {
+                    if current() {
+                        theme::ACCENT.get()
+                    } else {
+                        theme::TEXT.get()
+                    }
+                })
+                .tooltip(ui::hint(move || whole.clone()));
+            ui::subject_menu(row)
+                .child(ui::menu_row("Open", open))
+                .child(ui::group_start(ui::menu_row(
+                    "Show in file manager",
+                    move || drop(reveal_path(std::path::PathBuf::from(revealed.clone()))),
+                )))
+                .child(ui::group_start(ui::menu_row(
+                    "Remove from 618git",
+                    move || store.remove_repository(&removed),
+                )))
+                .child(
+                    ui::menu_row("Remove and move to Trash…", move || {
+                        store.ask_trash(&trashed)
+                    })
+                    .text_color(theme::DANGER),
+                )
         },
     );
     // A new group, when there is a group before it.
