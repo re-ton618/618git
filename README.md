@@ -97,7 +97,32 @@
 - 26 bundled, Dark Modern (618player's default) first, switched live from
   Settings.
 
-## Install on Linux
+## Install
+
+Every release has the builds for Windows and Linux on
+[its page](https://github.com/re-ton618/618git/releases/latest). 618git runs
+the Git on your machine, so **Git 2.31** or newer has to be on `PATH` (on
+Windows, [Git for Windows](https://git-scm.com/download/win)).
+
+### Windows (10 1809+, 64-bit)
+
+- **`618git-setup.exe`** installs for your user, with no admin needed, and
+  adds a Start menu entry.
+- **`618git-<version>-windows-x86_64.zip`** is portable: unzip it anywhere
+  you can write to and run `618git.exe`.
+
+### Linux (x86_64, GTK 4.14 or newer)
+
+- **`.deb`** for Debian and Ubuntu 24.04+: `sudo apt install ./618git-*.deb`
+- **`.rpm`** for Fedora and openSUSE: `sudo dnf install ./618git-*.rpm`
+- **`.tar.gz`** is portable, for any distribution: `tar -xzf 618git-*.tar.gz`
+  and run `618git/618git`.
+
+Each file's SHA-256 is in the release's `SHA256SUMS.txt`, and
+`gh attestation verify <file> --repo re-ton618/618git` checks that this
+repository's Release workflow built it.
+
+### Build it on Linux
 
 You need:
 
@@ -132,8 +157,8 @@ sh scripts/install-linux.sh --uninstall
 
 ### Other platforms
 
-The same source also builds against NSH's Windows and macOS backends
-(`cargo run`), but there is no installer for them yet.
+The same source also builds against NSH's macOS backend (`cargo run`), but
+there is no installer for it yet.
 
 ## Using it
 
@@ -195,7 +220,24 @@ own `git`, and none needs the network.
 | `src/ui.rs`, `src/ui/` | The shared controls, and the scrolling of long lists. |
 | `src/theme.rs`, `themes/*.json` | The color roles, and one file per theme. |
 | `assets/fonts/ibm-plex-mono/` | IBM Plex Mono (SIL OFL 1.1, `OFL.txt`). |
-| `scripts/install-linux.sh` | The Linux installer. |
+| `scripts/install-linux.sh` | Builds this checkout on Linux and installs it. |
+| `.github/workflows/release.yml` | Builds and publishes a release when a version tag is pushed. |
+| `scripts/sign-windows.ps1` | Signs the Windows build, when the release has a certificate. |
+
+### Releasing
+
+1. Set `"version"` in `nsh.json` (and `Cargo.toml`), and write what
+   changed in `RELEASE_NOTES.txt`: it opens the release's page.
+2. Commit, then `git tag v0.2.0 && git push origin main v0.2.0`.
+
+The tag starts `.github/workflows/release.yml`, which builds the Windows
+installer and zip and the Linux `.tar.gz`, `.deb` and `.rpm`, and publishes
+them. Run it by hand (Actions > Release > Run workflow) to try the build
+without releasing: the files are attached to the run.
+
+Windows code signing is off until the repository has the secrets
+`WINDOWS_CERTIFICATE` (the `.pfx`, base64) and
+`WINDOWS_CERTIFICATE_PASSWORD`; the exe and the installer are then signed.
 
 ### The design rules
 

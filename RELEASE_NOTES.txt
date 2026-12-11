@@ -1,0 +1,10 @@
+The first release of 618git: a native Git client that runs the Git you already have, for Windows and Linux.
+
+- Changes: stage or unstage a file, a hunk or the lines you pick; discard a file after it has asked again
+- Commit, amend the last commit or undo it, as long as it is not pushed
+- History: the commits beside their graph, searched by message, author, date, path or branch; blame and a file's history
+- Branches: switch, create, rename, merge and delete from one panel
+- Conflicts: a merge, rebase, cherry-pick or revert that stops is continued, skipped or aborted from a strip
+- Stashes: stash every change under a name, then apply, pop or drop it
+- Remotes: clone with Git's progress shown, publish, pull, push and fetch from one cell
+- 26 themes, switched live from Settings
