@@ -133,7 +133,8 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      # GTK 4 for nsh's runner, ALSA for its sounds.
+      # GTK 4 is all the app links (Gather prints it). ALSA's headers are
+      # kept from 618player's build: nsh's runner is untried without them.
       - name: Install the build dependencies
         run: |
           sudo apt-get update
