@@ -25,11 +25,10 @@ const TITLE_PADDING: Points = px(10.0);
 const LAST_PADDING: Points = px(10.0);
 const LAST_NOTE_TEXT_SIZE: Points = px(10.0);
 const LAST_GAP: Points = px(8.0);
-/// The committer's GitHub picture, a circle; GitHub is asked for it at
-/// three times its size, for the sharpest screens.
-const AVATAR_SIZE: Points = px(16.0);
-const AVATAR_RADIUS: Points = px(8.0);
-const AVATAR_PIXELS: u32 = 48;
+/// The committer's GitHub picture fills its square cell, a line high, edge
+/// to edge; GitHub is asked for it at three times that, for the sharpest
+/// screens.
+const AVATAR_PIXELS: u32 = 84;
 
 pub(super) fn body(store: Store) -> View {
     let count = computed(move || store.status.with(|status| status.files.len()));
@@ -536,10 +535,9 @@ fn committer(store: Store) -> View {
         .style_when(move || !shows(), |style| style.hidden())
         .child(
             image(move || url().unwrap_or_default())
-                .w(AVATAR_SIZE)
-                .h(AVATAR_SIZE)
-                .flex_shrink_0()
-                .rounded(AVATAR_RADIUS)
+                .w_full()
+                .h_full()
+                .object_fit(ResizeMode::Cover)
                 .on_error(move |_: &str| failed.set(url())),
         )
 }

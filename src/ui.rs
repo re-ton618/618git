@@ -46,8 +46,7 @@ const CELL_PADDING: Points = px(10.0);
 const TEXT_SIZE: Points = px(11.0);
 /// A strip's inset above and below its text.
 const STRIP_PADDING_Y: Points = px(5.0);
-/// The edge that tells a meaningful strip from a plain one, and its tint.
-const STRIP_EDGE: Points = px(3.0);
+/// The tint that tells a meaningful strip from a plain one.
 const STRIP_TINT: f32 = 0.1;
 /// The column of a progress line's percentage: room for `100%`.
 const SHARE_WIDTH: Points = px(30.0);
@@ -209,8 +208,8 @@ impl Voice {
 }
 
 /// A message: a full-width block of the stack it is in, which gives it the
-/// stack's line. A meaningful one has a 3pt edge in its color, a 10% tint
-/// of it and its text in it.
+/// stack's line. A meaningful one has a 10% tint of its color and its text
+/// in it.
 pub(crate) fn strip(said: impl IntoReactive<SharedString>, voice: Voice) -> View {
     let role = voice.role();
     let strip = view()
@@ -229,10 +228,7 @@ pub(crate) fn strip(said: impl IntoReactive<SharedString>, voice: Voice) -> View
     if voice == Voice::Plain {
         strip
     } else {
-        strip
-            .border_l(STRIP_EDGE)
-            .border_l_color(role)
-            .bg(role.opacity(STRIP_TINT))
+        strip.bg(role.opacity(STRIP_TINT))
     }
 }
 
