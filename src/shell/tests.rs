@@ -1413,6 +1413,23 @@ fn start_with(open: &Path, recent: &[&Path]) -> Headless {
     Headless::start(desktop(MemoryStorage::new(saved))).unwrap()
 }
 
+/// Takes `dir` away from under the app. On Windows a folder that a `git`
+/// the app still runs in (or a file it holds open) cannot be removed until
+/// that `git` ends, so it tries again until then.
+fn remove_while_git_lets_go(dir: &Path) {
+    let deadline = std::time::Instant::now() + nsh_testing::WAIT;
+    loop {
+        match std::fs::remove_dir_all(dir) {
+            Ok(()) => return,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return,
+            Err(error) if std::time::Instant::now() >= deadline => {
+                panic!("{} could not be removed: {error}", dir.display())
+            }
+            Err(_) => std::thread::sleep(std::time::Duration::from_millis(50)),
+        }
+    }
+}
+
 #[test]
 fn a_repository_is_removed_from_the_app_and_its_folder_stays() {
     let (_a_dir, a) = seeded();
@@ -1458,7 +1475,7 @@ fn a_repository_gone_from_under_the_app_is_located_or_removed() {
     let mut app = start_with(repo.root(), &[repo.root(), other.root()]);
     app.wait_for("id:changes").unwrap();
 
-    std::fs::remove_dir_all(repo.root()).unwrap();
+    remove_while_git_lets_go(repo.root());
     app.press_key("f5").unwrap();
     app.wait_for("id:locate-repository").unwrap();
     app.wait_for("text:/is no longer at/").unwrap();
