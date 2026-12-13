@@ -21,6 +21,7 @@ mod changes;
 mod code;
 mod content;
 mod diff;
+mod folder;
 mod history;
 mod parts;
 mod remote;

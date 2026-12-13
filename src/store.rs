@@ -20,6 +20,7 @@ use std::{
 use nsh_core::{element::Owner, file_dialog::OpenDialog, prelude::*};
 
 use crate::{
+    apps::Apps,
     git::{
         self, Blame, BlameOf, Branch, ChangeKind, Commit, CommitDetail, Deletion, Diff, FileStatus,
         Graph, Identity, LastCommit, LogFilter, Merged, Operation, OperationKind, Outcome,
@@ -292,6 +293,11 @@ pub(crate) struct Store {
     /// The line its local jobs wait in.
     lane: Signal<Arc<Lane>>,
     pub theme: ActiveTheme,
+    /// The editor, terminal and file manager a repository's folder opens
+    /// in.
+    pub apps: Apps,
+    /// The Settings panel shows.
+    pub settings_open: Signal<bool>,
 
     /// The repository shown.
     pub repo: Signal<Option<Repo>>,
@@ -437,6 +443,8 @@ impl Store {
             owner: Owner::current(),
             lane: signal(Arc::new(Lane::new())),
             theme: ActiveTheme::restore(),
+            apps: Apps::new(),
+            settings_open: signal(false),
             repo: signal(None),
             restoring: signal(settings.open.is_some()),
             recent: signal(settings.recent.clone()),

@@ -26,6 +26,10 @@ pub(crate) enum Icon {
     Close,
     /// Options that change what an action does.
     Options,
+    /// A code editor.
+    Code,
+    /// A terminal.
+    Terminal,
 }
 
 impl Icon {
@@ -51,6 +55,8 @@ impl Icon {
             Self::Maximize => r#"<rect x="5" y="5" width="14" height="14"/>"#,
             Self::Restore => r#"<path d="M5 9h10v10H5z"/><path d="M9 9V5h10v10h-4"/>"#,
             Self::Close => r#"<path d="M18 6 6 18M6 6l12 12"/>"#,
+            Self::Code => r#"<path d="m16 18 6-6-6-6"/><path d="m8 6-6 6 6 6"/>"#,
+            Self::Terminal => r#"<path d="m4 17 6-6-6-6"/><path d="M12 19h8"/>"#,
             Self::Options => {
                 r#"<path d="M20 7h-9"/><path d="M14 17H5"/><circle cx="17" cy="17" r="3"/><circle cx="7" cy="7" r="3"/>"#
             }

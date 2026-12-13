@@ -104,7 +104,7 @@ pub(super) fn bar(store: Store, chrome: Chrome) -> impl IntoElement {
     let drags = chrome.drags();
     let compact = computed(|| window().width.0 <= COMPACT_AT);
     let has_repo = computed(move || store.repo.with(|repo| repo.is_some()));
-    let settings_open = signal(false);
+    let settings_open = store.settings_open;
     let branches_open = signal(false);
     let remote_open = signal(false);
     let bar_ref = element_ref();
@@ -245,7 +245,7 @@ pub(super) fn bar(store: Store, chrome: Chrome) -> impl IntoElement {
         .child(dynamic(move || {
             settings_open
                 .get()
-                .then(|| settings::panel(store.theme, &bar_ref, move || settings_open.set(false)))
+                .then(|| settings::panel(store, &bar_ref, move || settings_open.set(false)))
         }))
 }
 

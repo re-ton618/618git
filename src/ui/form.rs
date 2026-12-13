@@ -80,7 +80,7 @@ pub(crate) fn dropdown(
 /// The select every dropdown is: `trigger` opens the list of `items`, the
 /// one whose id is `value` marked, and a pick calls `on_pick`. Styled once
 /// here, so every list in the app looks alike.
-fn select_from(
+pub(crate) fn select_from(
     items: impl Fn() -> Vec<SelectItem> + 'static,
     value: impl Fn() -> SharedString + 'static,
     on_pick: impl Fn(&str) + 'static,

@@ -15,7 +15,7 @@ mod panel;
 mod row_scroll;
 mod scrollbar;
 
-pub(crate) use form::{Mark, check_mark, dropdown, label_column_row, segment};
+pub(crate) use form::{Mark, check_mark, dropdown, label_column_row, segment, select_from};
 pub(crate) use icons::Icon;
 pub(crate) use menu::{MenuRow, RowMenu, bar_menu, group_start, menu_row, subject_menu};
 pub(crate) use panel::{Side, floating_panel};

@@ -9,7 +9,7 @@ use std::rc::Rc;
 
 use nsh_core::prelude::*;
 
-use super::{blame, diff, parts};
+use super::{blame, diff, folder, parts};
 use crate::{
     format,
     git::{CommitDetail, CommitFile, Side},
@@ -108,6 +108,9 @@ fn figures(state: impl Fn() -> DiffState + Copy + 'static) -> [View; 2] {
 /// The Changes tab's content: the selected file's path over its diff.
 fn changes(store: Store) -> View {
     let state = move || store.diff.get();
+    // Nothing changed: the folder's ways out of the app take the diff's
+    // place.
+    let none = computed(move || store.status.with(|status| status.files.is_empty()));
     let title = move || {
         let path = store.selected.get();
         let Some(path) = path else {
@@ -168,8 +171,12 @@ fn changes(store: Store) -> View {
                 "Select a changed file to see what changed in it.",
                 Some(store),
             )
-            .style_when(move || store.blaming.get(), |style| style.hidden()),
+            .style_when(
+                move || store.blaming.get() || none.get(),
+                |style| style.hidden(),
+            ),
         )
+        .child(folder::body(store).style_when(move || !none.get(), |style| style.hidden()))
         .child(dynamic(move || {
             (store.blaming.get() && store.tab.get() == Tab::Changes).then(|| blame::pane(store))
         }))

@@ -45,6 +45,46 @@ fn the_entry_form_shows_while_no_repository_is_open() {
 }
 
 #[test]
+fn a_repository_without_changes_opens_its_folder_elsewhere() {
+    let (_dir, repo) = seeded();
+    let settings = serde_json::json!({
+        "open": repo.root().display().to_string(),
+        "editor": "custom",
+        "custom_editor": { "name": "My Editor", "command": "my-editor --wait" },
+    });
+    let storage = MemoryStorage::new(Some((SETTINGS_KEY.to_owned(), settings.to_string())));
+    let mut app = Headless::start(desktop(storage)).unwrap();
+    app.wait_for("id:no-changes").unwrap();
+    let lead = format!("Nothing in {} differs from its last commit.", repo.name());
+    assert!(app.shows(&lead));
+    // The editor's button is the editor, by its name.
+    app.wait_for("id:open-in-editor >> text:My Editor").unwrap();
+    assert!(app.shows("Open folder"));
+
+    // Its secondary button changes the default, in Settings.
+    app.right_click("id:open-in-editor").unwrap();
+    app.wait_for("Change default…").unwrap();
+    app.press("text:Change default…").unwrap();
+    app.wait_for("id:settings").unwrap();
+    // The rows that add an editor only show from "Other…".
+    assert!(!app.shows("Location"));
+    app.press("label:Editor").unwrap();
+    app.press("text:Other…").unwrap();
+    app.wait_for("id:other-editor").unwrap();
+    assert!(app.shows("Location"));
+    app.press("id:other-editor-remove").unwrap();
+    app.wait_for_gone("text:My Editor", std::time::Duration::from_secs(5))
+        .unwrap();
+    app.press("id:panel-close").unwrap();
+
+    // A change takes its place.
+    write(&repo, "notes.txt", "todo\n");
+    app.press("id:refresh").unwrap();
+    app.wait_for("1 changed file").unwrap();
+    assert!(!app.shows(&lead));
+}
+
+#[test]
 fn a_folder_that_is_no_repository_says_so_in_the_form() {
     let folder = tempfile::tempdir().unwrap();
     let mut app = start(None);

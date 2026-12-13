@@ -3,6 +3,7 @@
 //! [`App`].
 
 pub mod app;
+mod apps;
 mod assets;
 mod format;
 mod git;

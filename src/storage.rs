@@ -21,6 +21,31 @@ pub(crate) struct StoredSettings {
     /// The repository that was open when the app was last used.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub open: Option<String>,
+    /// The editor and the terminal a repository's folder opens in, by
+    /// their ids (`crate::apps`); none for the first found.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub editor: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub terminal: Option<String>,
+    /// The editor and the terminal this machine named as its own when they
+    /// were last looked for; one named since takes the place of the choice.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub editor_system: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub terminal_system: Option<String>,
+    /// The editor the user named by its command.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub custom_editor: Option<CustomEditor>,
+}
+
+/// An editor of the user's own: what it is called, and the command that
+/// starts it (a program's path or name, and its arguments; the folder goes
+/// where `{path}` is, else last).
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub(crate) struct CustomEditor {
+    pub name: String,
+    pub command: String,
 }
 
 impl StoredSettings {
