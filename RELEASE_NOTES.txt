@@ -1,5 +1,4 @@
-618git 0.2.0.
+618git 0.2.1.
 
-- Changes: a repository with nothing to commit opens in your editor, file manager or terminal
-- Your GitHub picture fills its cell in the commit bar, square and edge to edge
-- Messages show as a plain tint, without the colored edge
+- Built on NSH 0.10: Linux windows open at their size and resize smoothly, Windows keeps the window where you left it across monitors, and text draws crisper
+- Faster start and a smaller app on macOS
