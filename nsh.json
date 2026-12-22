@@ -1,7 +1,7 @@
 {
   "name": "618git",
   "id": "com.git618.app",
-  "version": "0.2.2",
+  "version": "0.3.0",
   "build": 1,
   "icon": "assets/icon.png",
   "rust": ".",

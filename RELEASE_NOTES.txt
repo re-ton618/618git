@@ -1,9 +1,8 @@
-618git 0.2.2.
+618git 0.3.0.
 
-- Branches: the panel only makes the lines that show, so a repository with thousands of branches opens it with far less memory (18 MB less with 8,400 of them)
-- History: coming back to the window reads the commits again only when a branch, a tag or what is checked out has moved
-- Changes: a very large untracked file no longer loads whole into memory to show its start
-- Linux: a notch of the mouse wheel scrolls the lists three lines, as on Windows; it was one
-- Long diffs and commits of many files take a little less memory
-- Linux: the portable archive also comes as a .tar.xz, over a quarter smaller
-- Built on NSH 0.10.1
+- Updates: 618git now updates itself. It checks for a newer version when it starts and every hour, shows what changed, and lets you choose: Ignore, Restart later or Install now
+- Updates: a new version downloads in the background and installs when you quit. To have nothing download before you choose, set Settings > Install to When asked
+- Updates: Settings shows the version you have, checks for a newer one on request, and sets how often to check (1, 6, 12 or 24 hours, or off)
+- Updates: Install now waits for a running Git command to finish before it restarts
+- Linux: the app bar is now the title bar, as on Windows, with the window's buttons in it (only Close under a tiling window manager)
+- Installed 0.2.2 or older? Install this version by hand once; it keeps itself up to date from here. The .deb, .rpm and AUR packages are told of a new version and open its download
