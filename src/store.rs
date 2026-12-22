@@ -356,6 +356,10 @@ pub(crate) struct Store {
     draft: Signal<Option<(String, String)>>,
 
     pub commits: Signal<Rc<Vec<Commit>>>,
+    /// What the repository's branches and tags pointed at when the commits
+    /// listed were read ([`Repo::refs`]): while they still do, the list is
+    /// not read again. `None`: it is, whatever they say.
+    history_refs: Signal<Option<u64>>,
     /// Every commit is loaded: there is no more to ask for.
     history_end: Signal<bool>,
     history_loading: Signal<bool>,
@@ -473,6 +477,7 @@ impl Store {
             identity: signal(Identity::default()),
             draft: signal(None),
             commits: signal(Rc::default()),
+            history_refs: signal(None),
             history_end: signal(false),
             history_loading: signal(false),
             history_query: signal(String::new()),
@@ -859,6 +864,7 @@ impl Store {
         self.identity.set(Identity::default());
         self.draft.set(None);
         self.commits.set(Rc::default());
+        self.history_refs.set(None);
         self.history_end.set(false);
         self.history_loading.set(false);
         self.searching.set(false);
@@ -1032,9 +1038,15 @@ impl Store {
     // ----- the working tree --------------------------------------------
 
     /// Reads the repository again: what is checked out, what changed, the
-    /// branches and the remotes. Asked for after everything the app does,
-    /// and whenever its window gets the focus back.
+    /// branches and the remotes. Asked for after everything the app does.
     pub(crate) fn refresh(self) {
+        self.history_refs.set(None);
+        self.look_again();
+    }
+
+    /// [`Self::refresh`] as the window gets the focus back, which it does
+    /// all day: the history is only read again when it has moved.
+    pub(crate) fn look_again(self) {
         self.refresh_then(|| {});
     }
 
@@ -1112,6 +1124,7 @@ impl Store {
                         // Another branch: a commit opened by its id was
                         // of the one before.
                         self.pinned.set(false);
+                        self.history_refs.set(None);
                     }
                     if head_moved || self.tab.get_untracked() == Tab::History {
                         self.load_history();
@@ -1791,11 +1804,32 @@ impl Store {
         } else {
             listed.max(git::PAGE)
         };
-        let job = move |repo: &Repo| repo.log(&filter, 0, limit);
-        let then = move |result: git::Result<Vec<Commit>>| {
+        let known = self
+            .history_refs
+            .get_untracked()
+            .filter(|_| !filter.dated());
+        // Read before the commits: what moves in between is seen to have
+        // moved the next time.
+        let job = move |repo: &Repo| {
+            let refs = repo.refs()?;
+            if refs.is_some() && refs == known {
+                return Ok(None);
+            }
+            Ok(Some((refs, repo.log(&filter, 0, limit)?)))
+        };
+        let then = move |result: git::Result<Option<(Option<u64>, Vec<Commit>)>>| {
             if self.history_turn.get_untracked() != turn {
                 return;
             }
+            let result = match result {
+                // The list stands as it is.
+                Ok(None) => return,
+                Ok(Some((refs, page))) => {
+                    self.history_refs.set(refs);
+                    Ok(page)
+                }
+                Err(error) => Err(error),
+            };
             let result = if quiet {
                 result.or_else(|_| Ok(Vec::new()))
             } else {
@@ -1930,6 +1964,7 @@ impl Store {
     fn set_filter(self, filter: LogFilter) {
         batch(|| {
             self.history_filter.set(Rc::new(filter));
+            self.history_refs.set(None);
             self.history_end.set(false);
             self.pinned.set(false);
             self.searching.set(true);

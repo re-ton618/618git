@@ -1,6 +1,8 @@
 //! The history: the commits behind what is checked out, and what one of
 //! them changed.
 
+use std::hash::{DefaultHasher, Hash, Hasher};
+
 use super::{ChangeKind, Error, Repo, Result, run};
 
 /// How many commits the history asks for at a time.
@@ -67,6 +69,11 @@ impl LogFilter {
             && self.before.is_none()
             && self.paths.is_empty()
             && self.text.is_empty())
+    }
+
+    /// What it keeps depends on the day it is asked (`after:"2 weeks ago"`).
+    pub(crate) fn dated(&self) -> bool {
+        self.after.is_some() || self.before.is_some()
     }
 
     /// One search term, quoted when its value has whitespace:
@@ -351,6 +358,18 @@ impl Repo {
         }
         let text = String::from_utf8_lossy(&output.stdout);
         Ok(text.split('\0').filter_map(Commit::parse).collect())
+    }
+
+    /// What is checked out and what every branch and tag points at, as one
+    /// number: while it stays the same, so does the history. A repository
+    /// with no commit yet has nothing to number.
+    pub(crate) fn refs(&self) -> Result<Option<u64>> {
+        let output = run::run(self.root(), &["show-ref", "--head"], None)?;
+        Ok((output.code == 0).then(|| {
+            let mut hasher = DefaultHasher::new();
+            output.stdout.hash(&mut hasher);
+            hasher.finish()
+        }))
     }
 
     /// The commit `id` names.

@@ -415,3 +415,28 @@ fn an_untracked_file_shows_as_far_as_it_is_read() {
         assert_eq!(diff.truncated, cut);
     }
 }
+
+#[test]
+fn the_refs_are_the_same_until_a_commit_a_branch_or_a_tag_moves() {
+    let dir = tempfile::tempdir().unwrap();
+    assert_eq!(init(dir.path()).refs().unwrap(), None);
+
+    let (_dir, repo) = seeded();
+    let mut seen = vec![repo.refs().unwrap()];
+    write(&repo, "README.md", "# Changed\n");
+    repo.stage_all().unwrap();
+    assert_eq!(repo.refs().unwrap(), seen[0]);
+
+    let moves: [&dyn Fn(); 4] = [
+        &|| repo.commit("Second", "", None).unwrap(),
+        &|| git(repo.root(), &["tag", "v1"]),
+        &|| git(repo.root(), &["branch", "other", "HEAD~1"]),
+        &|| git(repo.root(), &["checkout", "--quiet", "other"]),
+    ];
+    for moved in moves {
+        moved();
+        let now = repo.refs().unwrap();
+        assert!(now.is_some() && !seen.contains(&now));
+        seen.push(now);
+    }
+}

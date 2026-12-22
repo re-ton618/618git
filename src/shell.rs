@@ -83,7 +83,7 @@ pub(crate) fn shell() -> impl IntoElement {
     let focused = computed(move || main_window.state().is_some_and(|state| state.focused));
     effect(move || {
         if focused.get() {
-            untracked(|| store.refresh());
+            untracked(|| store.look_again());
         }
     });
 
