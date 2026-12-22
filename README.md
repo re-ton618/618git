@@ -138,8 +138,8 @@ Windows, [Git for Windows](https://git-scm.com/download/win)).
 - **`.deb`** for Debian and Ubuntu 24.04+: `sudo apt install ./618git-*.deb`
 - **`.rpm`** for Fedora and openSUSE: `sudo dnf install ./618git-*.rpm`
 - **`.tar.gz`** is portable, for any distribution: `tar -xzf 618git-*.tar.gz`
-  and run `618git/618git`. Releases after 0.2.1 have the same as a smaller
-  `.tar.xz`.
+  and run `618git/618git`. The `.tar.xz` holds the same and is smaller:
+  `tar -xf 618git-*.tar.xz`.
 
 There is also `packaging/aur/PKGBUILD` for `makepkg -si`.
 

@@ -1,4 +1,9 @@
-618git 0.2.1.
+618git 0.2.2.
 
-- Built on NSH 0.10: Linux windows open at their size and resize smoothly, Windows keeps the window where you left it across monitors, and text draws crisper
-- Faster start and a smaller app on macOS
+- Branches: the panel only makes the lines that show, so a repository with thousands of branches opens it with far less memory (18 MB less with 8,400 of them)
+- History: coming back to the window reads the commits again only when a branch, a tag or what is checked out has moved
+- Changes: a very large untracked file no longer loads whole into memory to show its start
+- Linux: a notch of the mouse wheel scrolls the lists three lines, as on Windows; it was one
+- Long diffs and commits of many files take a little less memory
+- Linux: the portable archive also comes as a .tar.xz, over a quarter smaller
+- Built on NSH 0.10.1
