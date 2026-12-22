@@ -429,6 +429,7 @@ fn row(sheet: Sheet, at: Position) -> View {
         })
     });
     let piece = move |at: usize| move || pieces.with(|pieces| pieces[at].clone());
+    let marked = move || shown.with(|line| line.as_ref().is_some_and(|line| line.marks.is_some()));
     let word_tint = move || match kind() {
         Some(LineKind::Added) => theme::ADDED.opacity(WORD_TINT).get(),
         Some(LineKind::Removed) => theme::REMOVED.opacity(WORD_TINT).get(),
@@ -451,13 +452,19 @@ fn row(sheet: Sheet, at: Position) -> View {
             Some(LineKind::Note) => theme::TEXT_FAINT.get(),
             _ => theme::TEXT.get(),
         })
-        .children((1..=2 * MOST_MARKS).map(|at| {
-            let span = text(piece(at));
-            if at % 2 == 1 {
-                span.bg(word_tint)
-            } else {
-                span
-            }
+        // Made for a line that has marks, which few do: the six of them
+        // weigh as much as the rest of the row's views.
+        .child(when(marked, move || {
+            (1..=2 * MOST_MARKS)
+                .map(|at| {
+                    let span = text(piece(at));
+                    if at % 2 == 1 {
+                        span.bg(word_tint)
+                    } else {
+                        span
+                    }
+                })
+                .collect::<Vec<_>>()
         }));
 
     let row = view()
