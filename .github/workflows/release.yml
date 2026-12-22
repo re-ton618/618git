@@ -171,6 +171,8 @@ jobs:
           [ -n "$rpm" ] || { echo "nsh package wrote no .rpm"; ls -R "$out"; exit 1; }
           mkdir -p dist
           cp "$archive" "dist/618git-$version-linux-x86_64.tar.gz"
+          # The same archive, over a quarter smaller.
+          gzip -dc "$archive" | xz -9 > "dist/618git-$version-linux-x86_64.tar.xz"
           cp "$deb" "dist/618git-$version-linux-amd64.deb"
           cp "$rpm" "dist/618git-$version-linux-x86_64.rpm"
           ls -l dist
@@ -240,7 +242,7 @@ jobs:
 
           - **618git-$VERSION-linux-amd64.deb**: Debian, Ubuntu 24.04+ (\`sudo apt install ./618git-*.deb\`).
           - **618git-$VERSION-linux-x86_64.rpm**: Fedora, openSUSE (\`sudo dnf install ./618git-*.rpm\`).
-          - **618git-$VERSION-linux-x86_64.tar.gz**: portable, for any distribution; \`tar -xzf 618git-*.tar.gz\` and run \`618git/618git\`.
+          - **618git-$VERSION-linux-x86_64.tar.xz**: portable, for any distribution; \`tar -xf 618git-*.tar.xz\` and run \`618git/618git\`. The \`.tar.gz\` holds the same, for a system without \`xz\`.
 
           ### Verify
 

@@ -138,7 +138,8 @@ Windows, [Git for Windows](https://git-scm.com/download/win)).
 - **`.deb`** for Debian and Ubuntu 24.04+: `sudo apt install ./618git-*.deb`
 - **`.rpm`** for Fedora and openSUSE: `sudo dnf install ./618git-*.rpm`
 - **`.tar.gz`** is portable, for any distribution: `tar -xzf 618git-*.tar.gz`
-  and run `618git/618git`.
+  and run `618git/618git`. Releases after 0.2.1 have the same as a smaller
+  `.tar.xz`.
 
 There is also `packaging/aur/PKGBUILD` for `makepkg -si`.
 
@@ -255,7 +256,7 @@ own `git`, and none needs the network.
 2. Commit, then `git tag v0.2.0 && git push origin main v0.2.0`.
 
 The tag starts `.github/workflows/release.yml`, which builds the Windows
-installer and zip and the Linux `.tar.gz`, `.deb` and `.rpm`, and publishes
+installer and zip and the Linux archives, `.deb` and `.rpm`, and publishes
 them. Run it by hand (Actions > Release > Run workflow) to try the build
 without releasing: the files are attached to the run.
 
