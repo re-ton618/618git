@@ -31,6 +31,7 @@ mod stashes;
 #[cfg(test)]
 mod tests;
 mod trash;
+mod update_prompt;
 mod welcome;
 mod window_frame;
 
@@ -120,6 +121,7 @@ pub(crate) fn shell() -> impl IntoElement {
         .text_size(TEXT_SIZE)
         .child(app_bar::bar(store, chrome))
         .child(body)
+        .child(update_prompt::prompt(store.updates))
         .children(
             (chrome == Chrome::Drawn)
                 .then(window_frame::resize_edges)

@@ -4,13 +4,20 @@
 #   1. set "version" in nsh.json (and Cargo.toml), write RELEASE_NOTES.txt
 #   2. commit, then: git tag v0.2.0 && git push origin main v0.2.0
 #
-# The release holds the Windows installer and the portable zip, the Linux
-# archive with its .deb and .rpm, and SHA256SUMS.txt. Every file gets a build
-# provenance attestation, signed by GitHub for this repository
+# The release holds the Windows installer, the portable zip (also what
+# installed Windows apps update from), the Linux archive (also what installed
+# Linux apps update from) with its .deb and .rpm, latest.json signed with the
+# update key, which the apps check at launch and from Settings (nsh.json
+# "updater"), and SHA256SUMS.txt. Every file gets a build provenance
+# attestation, signed by GitHub for this repository
 # (`gh attestation verify <file> --repo <owner>/<repo>`).
 #
 # Run it by hand (Actions > Release > Run workflow) to try the whole build
 # without releasing: what it would publish is attached to the run instead.
+#
+# Needs the repository secret:
+#   NSH_UPDATE_KEY  the contents of the `update.secret` that `nsh keygen`
+#                   made for nsh.json's "publicKey"
 #
 # Optional repository secrets, for Authenticode (scripts/sign-windows.ps1).
 # Without them the Windows build is not code-signed, and SmartScreen warns:
@@ -53,7 +60,11 @@ jobs:
       - name: Read the version
         id: read
         shell: pwsh
+        env:
+          NSH_UPDATE_KEY: ${{ secrets.NSH_UPDATE_KEY }}
         run: |
+          # Said now, not once everything is built.
+          if (-not $env:NSH_UPDATE_KEY) { throw "The NSH_UPDATE_KEY secret is not set" }
           $version = (Get-Content nsh.json -Raw | ConvertFrom-Json).version
           if ("${{ github.event_name }}" -eq "push" -and "v$version" -ne "${{ github.ref_name }}") {
             throw "The tag ${{ github.ref_name }} does not match nsh.json's version $version"
@@ -107,16 +118,13 @@ jobs:
         run: |
           $version = "${{ needs.version.outputs.version }}"
           $out = ".nsh\out"
-          # Named by its version only for an app with an updater.
           $archive = "$out\618git-$version-windows-x86_64.zip"
-          if (-not (Test-Path $archive)) { $archive = "$out\618git.zip" }
-          if (-not (Test-Path $archive)) { Get-ChildItem $out; throw "nsh package wrote no zip" }
+          if (-not (Test-Path $archive)) { Get-ChildItem $out; throw "nsh package wrote no $archive" }
           # Inno Setup's output, wherever nsh had it written.
           $setup = Get-ChildItem $out -Recurse -Filter "618git-setup.exe" | Select-Object -First 1
           if (-not $setup) { Get-ChildItem $out; throw "nsh package wrote no installer: is Inno Setup installed?" }
           New-Item -ItemType Directory -Force dist | Out-Null
-          Copy-Item $archive "dist\618git-$version-windows-x86_64.zip"
-          Copy-Item $setup.FullName dist
+          Copy-Item $archive, $setup.FullName dist
           Get-ChildItem dist
 
       - uses: actions/upload-artifact@v4
@@ -161,17 +169,16 @@ jobs:
         run: |
           version="${{ needs.version.outputs.version }}"
           out=.nsh/out
-          # Named by its version only for an app with an updater.
           archive="$out/618git-$version-linux-x86_64.tar.gz"
-          [ -f "$archive" ] || archive="$out/618git.tar.gz"
-          [ -f "$archive" ] || { echo "nsh package wrote no archive"; ls -R "$out"; exit 1; }
+          [ -f "$archive" ] || { echo "nsh package wrote no $archive"; ls -R "$out"; exit 1; }
           deb=$(find "$out" -maxdepth 1 -name '*.deb' | head -n1)
           rpm=$(find "$out" -maxdepth 1 -name '*.rpm' | head -n1)
           [ -n "$deb" ] || { echo "nsh package wrote no .deb"; ls -R "$out"; exit 1; }
           [ -n "$rpm" ] || { echo "nsh package wrote no .rpm"; ls -R "$out"; exit 1; }
           mkdir -p dist
-          cp "$archive" "dist/618git-$version-linux-x86_64.tar.gz"
-          # The same archive, over a quarter smaller.
+          cp "$archive" dist/
+          # The same archive over a quarter smaller, to download by hand; the
+          # app updates itself from the .tar.gz, all nsh's updater reads.
           gzip -dc "$archive" | xz -9 > "dist/618git-$version-linux-x86_64.tar.xz"
           cp "$deb" "dist/618git-$version-linux-amd64.deb"
           cp "$rpm" "dist/618git-$version-linux-x86_64.rpm"
@@ -194,15 +201,49 @@ jobs:
       attestations: write
     env:
       VERSION: ${{ needs.version.outputs.version }}
+      TAG: ${{ needs.version.outputs.tag }}
       SIGNED: ${{ needs.windows.outputs.signed }}
       REPO: ${{ github.repository }}
     steps:
       - uses: actions/checkout@v4
 
+      - name: Install nsh
+        run: |
+          curl -fsSL https://nsh.dev/install.sh | NSH_VERSION="$NSH_VERSION" sh
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+
       - uses: actions/download-artifact@v4
         with:
-          path: dist
+          path: built
           merge-multiple: true
+
+      # latest.json and its signature, and a patch from the last release's
+      # archives, which the apps running it download in place of the whole.
+      - name: Write the update manifest
+        env:
+          GH_TOKEN: ${{ github.token }}
+          NSH_UPDATE_KEY: ${{ secrets.NSH_UPDATE_KEY }}
+        run: |
+          mkdir -p dist previous
+          for pattern in '*-windows-x86_64.zip' '*-linux-x86_64.tar.gz'; do
+            gh release download --repo "$REPO" --pattern "$pattern" --dir previous ||
+              echo "No earlier $pattern: no patch for it this time."
+          done
+          previous=()
+          for archive in previous/*; do
+            if [ -f "$archive" ]; then previous+=(--previous "$archive"); fi
+          done
+          key="$RUNNER_TEMP/update.secret"
+          trap 'rm -f "$key"' EXIT
+          (umask 077; printf '%s' "$NSH_UPDATE_KEY" | tr -d '[:space:]' > "$key")
+          nsh update-manifest \
+            "built/618git-$VERSION-windows-x86_64.zip" \
+            "built/618git-$VERSION-linux-x86_64.tar.gz" \
+            --key "$key" --notes RELEASE_NOTES.txt \
+            --base-url "https://github.com/$REPO/releases/download/$TAG/" \
+            "${previous[@]}" -o dist
+          cp built/* dist/
+          ls -l dist
 
       - name: Write the checksums
         run: |
@@ -243,6 +284,10 @@ jobs:
           - **618git-$VERSION-linux-amd64.deb**: Debian, Ubuntu 24.04+ (\`sudo apt install ./618git-*.deb\`).
           - **618git-$VERSION-linux-x86_64.rpm**: Fedora, openSUSE (\`sudo dnf install ./618git-*.rpm\`).
           - **618git-$VERSION-linux-x86_64.tar.xz**: portable, for any distribution; \`tar -xf 618git-*.tar.xz\` and run \`618git/618git\`. The \`.tar.gz\` holds the same, for a system without \`xz\`.
+
+          ### Updates
+
+          618git checks for a newer version when it starts, and from Settings. The Windows installs and the Linux archives update themselves; for a \`.deb\` or an \`.rpm\` it opens the download.
 
           ### Verify
 

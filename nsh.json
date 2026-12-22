@@ -7,6 +7,10 @@
   "rust": ".",
   "root": "App",
   "appearance": "dark",
+  "updater": {
+    "github": "re-ton618/618git",
+    "publicKey": "DcWGGOnGK4ObRm9E0DnMvuckY4eI9Bt/gU4xea003qk="
+  },
   "window": {
     "restoreBounds": true
   },

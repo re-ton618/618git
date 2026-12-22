@@ -46,9 +46,9 @@
 - **It is careful.** It never forces a push. It will not amend or undo a
   commit a remote already has. Whatever cannot be undone asks again, in
   place, before it happens.
-- **It stays out of the way.** One window, no dialogs and no pop-ups:
-  messages are strips in the sidebar, and every control is where the thing
-  it acts on is.
+- **It stays out of the way.** One window: messages are strips in the
+  sidebar, and every control is where the thing it acts on is. The one
+  prompt is for a new version, once, and you choose what happens to it.
 
 ## What it does
 
@@ -119,6 +119,21 @@
 - 26 bundled, Dark Modern (618player's default) first, switched live from
   Settings.
 
+### Updates
+
+- 618git checks for a newer version when it starts and every hour after.
+  Settings › **Check** changes that to 6, 12 or 24 hours, or turns it off;
+  **Check now** asks at once.
+- A new version is offered with what changed in it: **Ignore** it,
+  **Restart later** (it installs when you quit), or **Install now**. A
+  restart waits for a running Git command to finish.
+- Updates download in the background and install when you quit. With
+  Settings › **Install** on **When asked**, nothing downloads before you
+  choose.
+- Every update is checked against 618git's signing key. The `.deb`, `.rpm`
+  and AUR packages belong to your package manager: there, 618git tells you
+  of a new version and opens its download.
+
 ## Install
 
 Every release has the builds for Windows and Linux on
@@ -173,7 +188,8 @@ Start it from the launcher, or from a terminal:
 618git path/to/repository   # opens that one
 ```
 
-To **update**, pull and run the script again. To **remove** it (your
+It then [updates itself](#updates) to newer releases; to update to the
+newest source, pull and run the script again. To **remove** it (your
 settings are kept):
 
 ```sh
@@ -241,7 +257,8 @@ own `git`, and none needs the network.
 | --- | --- |
 | `src/git.rs`, `src/git/` | The backend: running `git` and reading it back. No UI. |
 | `src/store.rs` | The app's state, and everything the user can do. Each action runs its `git` off the UI thread; the controls wait until the repository has been read again after it. |
-| `src/shell.rs`, `src/shell/` | The window: the app bar, the sidebar (Changes, History, Stashes), the content (diff, blame, commit), the entry form and the panels. |
+| `src/updates.rs` | The app's own updates: the check, its schedule, the download and the install. |
+| `src/shell.rs`, `src/shell/` | The window: the app bar, the sidebar (Changes, History, Stashes), the content (diff, blame, commit), the entry form, the panels and the update prompt. |
 | `src/ui.rs`, `src/ui/` | The shared controls, and the scrolling of long lists. |
 | `src/theme.rs`, `themes/*.json` | The color roles, and one file per theme. |
 | `assets/fonts/ibm-plex-mono/` | IBM Plex Mono (SIL OFL 1.1, `OFL.txt`). |
@@ -256,9 +273,14 @@ own `git`, and none needs the network.
 2. Commit, then `git tag v0.2.0 && git push origin main v0.2.0`.
 
 The tag starts `.github/workflows/release.yml`, which builds the Windows
-installer and zip and the Linux archives, `.deb` and `.rpm`, and publishes
+installer and zip and the Linux archives, `.deb` and `.rpm`, signs the
+update manifest (`latest.json`) that installed apps check, and publishes
 them. Run it by hand (Actions > Release > Run workflow) to try the build
 without releasing: the files are attached to the run.
+
+It needs the secret `NSH_UPDATE_KEY`: the `update.secret` of `nsh.json`'s
+`"publicKey"` (`nsh keygen`). Installed apps only trust that key, so it must
+not change.
 
 Windows code signing is off until the repository has the secrets
 `WINDOWS_CERTIFICATE` (the `.pfx`, base64) and
@@ -275,7 +297,7 @@ nothing floats, and every color is a theme role. When changing it:
 - A control is the cell of its row: no border, background or corner of its
   own, and no gap to its neighbour.
 - A message is a strip; what cannot be undone asks again in place. No
-  dialogs, no toasts.
+  toasts, and no dialog but the update prompt (`ui::modal`).
 - A long list is a virtual list of rows all one height, whose scrolling the
   app drives itself (`ui::RowScroll`), so its rows are never blank.
 - Every `nsh_base` part is wrapped once in `src/ui/`; none is used as it

@@ -1,8 +1,9 @@
 //! The shared 618 controls: text fields, flat buttons, tooltips, strips
 //! (a message's, and the one that shows progress),
 //! settings rows ([`form`]), menus ([`menu`]), floating panels ([`panel`]),
-//! icons ([`icons`]), the app's scroll bar ([`scrollbar`]) and the long
-//! lists' scrolling, which the app drives ([`row_scroll`]).
+//! the modal ([`modal`]), icons ([`icons`]), the app's scroll bar
+//! ([`scrollbar`]) and the long lists' scrolling, which the app drives
+//! ([`row_scroll`]).
 //!
 //! Every screen draws with these and with NSH's primitives, never with an
 //! unstyled `nsh_base` part: each of those is wrapped here once, with the
@@ -11,6 +12,7 @@
 mod form;
 mod icons;
 mod menu;
+mod modal;
 mod panel;
 mod row_scroll;
 mod scrollbar;
@@ -18,6 +20,7 @@ mod scrollbar;
 pub(crate) use form::{Mark, check_mark, dropdown, label_column_row, segment, select_from};
 pub(crate) use icons::Icon;
 pub(crate) use menu::{MenuRow, RowMenu, bar_menu, group_start, menu_row, subject_menu};
+pub(crate) use modal::modal;
 pub(crate) use panel::{Side, floating_panel};
 pub(crate) use row_scroll::{RowScroll, row_key};
 pub(crate) use scrollbar::use_app_scrollbars;
@@ -232,12 +235,21 @@ pub(crate) fn strip(said: impl IntoReactive<SharedString>, voice: Voice) -> View
     }
 }
 
-/// How far something long is, as a strip: its fill is a tint of the accent
-/// up to `fraction` of its width (none while that is not known), and `said`
-/// says the rest, the figure included.
-/// How far something long is, as a strip: its fill is a tint of the accent
-/// up to `fraction` of its width (none while that is not known), under
-/// its `lines`, each a [`progress_line`].
+/// The fill of a block that shows progress, under what the block says: a
+/// tint of the accent up to `fraction` of its width, none while that is not
+/// known. The block is `relative`, and this its first child.
+pub(crate) fn progress_fill(fraction: impl Fn() -> Option<f32> + 'static) -> View {
+    view()
+        .absolute()
+        .top(px(0.0))
+        .bottom(px(0.0))
+        .left(px(0.0))
+        .w(move || relative(fraction().unwrap_or(0.0).clamp(0.0, 1.0)))
+        .bg(theme::ACCENT.opacity(STRIP_TINT))
+}
+
+/// How far something long is, as a strip: a [`progress_fill`] under its
+/// `lines`, each a [`progress_line`].
 pub(crate) fn progress(
     lines: impl IntoIterator<Item = View>,
     fraction: impl Fn() -> Option<f32> + 'static,
@@ -247,15 +259,7 @@ pub(crate) fn progress(
         .w_full()
         .flex_none()
         .role(AccessibilityRole::Progressbar)
-        .child(
-            view()
-                .absolute()
-                .top(px(0.0))
-                .bottom(px(0.0))
-                .left(px(0.0))
-                .w(move || relative(fraction().unwrap_or(0.0).clamp(0.0, 1.0)))
-                .bg(theme::ACCENT.opacity(STRIP_TINT)),
-        )
+        .child(progress_fill(fraction))
         .child(
             view()
                 .w_full()

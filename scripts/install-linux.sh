@@ -1,6 +1,7 @@
 #!/bin/sh
 # Builds 618git from this checkout and installs it for this user, so the
-# app launcher starts it. Run it again after every change to update it:
+# app launcher starts it. Run it again after every change to update it (the
+# app also updates itself to a newer release):
 #
 #   sh scripts/install-linux.sh              build and install (or update)
 #   sh scripts/install-linux.sh --uninstall  remove it (keeps its settings)

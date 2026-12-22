@@ -29,6 +29,7 @@ use crate::{
     storage,
     theme::ActiveTheme,
     ui::{Mark, Voice},
+    updates::Updates,
 };
 
 /// How long a strip that says something went well stays.
@@ -296,6 +297,8 @@ pub(crate) struct Store {
     /// The editor, terminal and file manager a repository's folder opens
     /// in.
     pub apps: Apps,
+    /// The app's own updates.
+    pub updates: Updates,
     /// The Settings panel shows.
     pub settings_open: Signal<bool>,
 
@@ -448,6 +451,7 @@ impl Store {
             lane: signal(Arc::new(Lane::new())),
             theme: ActiveTheme::restore(),
             apps: Apps::new(),
+            updates: Updates::new(),
             settings_open: signal(false),
             repo: signal(None),
             restoring: signal(settings.open.is_some()),
@@ -519,6 +523,10 @@ impl Store {
             store.restoring.set(true);
             store.open(path);
         }
+        // A restart would cut a `git` off half way.
+        store
+            .updates
+            .start(move || store.waiting() || store.cloning.with(Option::is_some));
         store
     }
 

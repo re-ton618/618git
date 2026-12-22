@@ -1,19 +1,21 @@
 //! The Settings panel, which the app bar's gear opens (and "Change
 //! default…" on the buttons that open the repository's folder): the
-//! theme, and the editor and the terminal a folder opens in. "Other…" at
-//! the end of the editors opens the rows that add one of the user's own,
-//! by its name and where its program is.
+//! theme, the editor and the terminal a folder opens in, and the app's
+//! version and its updates. "Other…" at the end of the editors opens the
+//! rows that add one of the user's own, by its name and where its program
+//! is.
 
 use nsh_base::SelectItem;
 use nsh_core::{file_dialog::OpenDialog, prelude::*};
 
-use super::folder;
+use super::{folder, update_prompt};
 use crate::{
     apps::{self, App, Apps},
     storage::CustomEditor,
     store::Store,
     theme::{self, ActiveTheme},
-    ui::{self, Icon, Side, Tone},
+    ui::{self, Icon, Side, Tone, Voice},
+    updates::{Interval, Origin, State, Step, Then, Updates},
 };
 
 const PANEL_WIDTH: Points = px(340.0);
@@ -45,8 +47,197 @@ pub(super) fn panel(
         .child(dynamic(move || {
             adding.get().then(|| untracked(|| other_rows(apps, adding)))
         }))
-        .child(app_row(apps, Kind::Terminal, adding));
+        .child(app_row(apps, Kind::Terminal, adding))
+        .child(version_row(store.updates))
+        .child(update_strip(store.updates))
+        .child(check_row(store.updates))
+        .child(install_row(store.updates));
     ui::floating_panel(anchor, Side::Right, PANEL_WIDTH, "Settings", on_close, body)
+}
+
+/// The version that runs: as `nsh package` built it, else this crate's (a
+/// development build).
+fn version() -> String {
+    nsh_core::element::app_info()
+        .and_then(|info| info.version)
+        .unwrap_or_else(|| format!("{} (development)", env!("CARGO_PKG_VERSION")))
+}
+
+/// What the cell of the version's row does, as the update has it.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum VersionAction {
+    Check {
+        waits: bool,
+    },
+    /// Opens the prompt.
+    View,
+}
+
+impl VersionAction {
+    fn of(state: &State) -> Self {
+        match state.step {
+            Step::Checking | Step::Installing => Self::Check { waits: true },
+            _ if state.release.is_some() => Self::View,
+            _ => Self::Check { waits: false },
+        }
+    }
+}
+
+/// "Version", the one that runs, and the cell that checks for a newer one,
+/// or opens the prompt of the one found.
+fn version_row(updates: Updates) -> View {
+    let action = computed(move || updates.state.with(VersionAction::of));
+    let cell = |says: &'static str, tone: Tone| {
+        ui::button(says, tone)
+            .flex_none()
+            .border_l_1()
+            .border_color(theme::BORDER)
+    };
+    lined(ui::label_column_row("Version"))
+        .child(
+            view()
+                .h_full()
+                .flex_1()
+                .min_w(px(0.0))
+                .flex()
+                .items_center()
+                .px(CELL_PADDING)
+                .border_l_1()
+                .border_color(theme::BORDER)
+                .child(text(version()).number_of_lines(1)),
+        )
+        .child(dynamic(move || match action.get() {
+            VersionAction::Check { waits } => cell("Check now", Tone::Normal)
+                .label("Check for updates")
+                .test_id("update-check")
+                .disabled(waits)
+                .on_press(move || updates.check(Origin::User)),
+            VersionAction::View => cell("View update", Tone::Accent)
+                .test_id("update-view")
+                .on_press(move || updates.show()),
+        }))
+}
+
+/// What the last check, or the update it found, has to say.
+fn update_strip(updates: Updates) -> impl IntoElement {
+    let state = updates.state;
+    let downloading =
+        computed(move || state.with(|state| matches!(state.step, Step::Downloading { .. })));
+    let said = computed(move || state.with(update_said));
+    dynamic(move || {
+        let strip = if downloading.get() {
+            let version = move || {
+                state.with(|state| {
+                    let version = state.release.as_ref().map(|release| &*release.version);
+                    format!("Downloading {}", version.unwrap_or_default())
+                })
+            };
+            let of =
+                move |figure: fn(&Step) -> String| move || state.with(|state| figure(&state.step));
+            ui::progress(
+                [
+                    ui::progress_line(version, String::new, of(update_prompt::share)),
+                    ui::progress_line("Received", of(update_prompt::figures), String::new),
+                ],
+                move || state.with(|state| update_prompt::fraction(&state.step)),
+            )
+        } else {
+            let (voice, says) = said.get()?;
+            ui::strip(says, voice)
+        };
+        Some(
+            strip
+                .test_id("update-status")
+                .border_t_1()
+                .border_color(theme::BORDER),
+        )
+    })
+}
+
+/// The strip of an update that is not downloading.
+fn update_said(state: &State) -> Option<(Voice, String)> {
+    let version = state
+        .release
+        .as_ref()
+        .map(|release| release.version.as_str())
+        .unwrap_or_default();
+    Some(match (&state.step, state.then) {
+        (Step::Idle | Step::Downloading { .. }, _) => return None,
+        (Step::Checking, _) => (Voice::Waiting, "Checking for updates…".to_owned()),
+        (Step::Newest, _) => (Voice::Passed, "618git is up to date.".to_owned()),
+        (Step::Unavailable, _) => (
+            Voice::Plain,
+            "A development build does not update itself.".to_owned(),
+        ),
+        (Step::Failed(error), _) if state.release.is_none() => (
+            Voice::Failed,
+            format!("Could not check for updates: {error}"),
+        ),
+        (Step::Failed(error), _) => (Voice::Failed, format!("The update failed: {error}")),
+        (Step::Found, _) => (Voice::Waiting, format!("{version} is available.")),
+        (Step::Ready, Then::OnQuit) => (
+            Voice::Passed,
+            format!("{version} installs when you quit 618git."),
+        ),
+        (Step::Ready, Then::Relaunch) => (
+            Voice::Waiting,
+            format!("{version} installs once Git is done."),
+        ),
+        (Step::Installing, _) => (Voice::Waiting, format!("Installing {version}…")),
+    })
+}
+
+/// "Check", then how often the app checks for a newer version by itself.
+fn check_row(updates: Updates) -> View {
+    let choices = Interval::ALL.map(|every| {
+        let (says, label) = match every {
+            Interval::Off => ("Off", "Do not check for updates automatically"),
+            Interval::Hourly => ("1 h", "Check for updates every hour"),
+            Interval::SixHours => ("6 h", "Check for updates every 6 hours"),
+            Interval::TwelveHours => ("12 h", "Check for updates every 12 hours"),
+            Interval::Daily => ("24 h", "Check for updates every 24 hours"),
+        };
+        choice(says, label, move || updates.interval.get() == every)
+            .label(label)
+            .on_press(move || updates.choose_interval(every))
+    });
+    lined(ui::label_column_row("Check")).children(choices)
+}
+
+/// "Install", then whether a version found waits for the user's word or
+/// installs as the app quits.
+fn install_row(updates: Updates) -> View {
+    let choices = [
+        (
+            false,
+            "When asked",
+            "Nothing downloads until you say so in the update's prompt",
+        ),
+        (
+            true,
+            "On quit",
+            "Updates download in the background and install when you quit; the prompt still shows what changed",
+        ),
+    ]
+    .map(|(on_quit, says, hint)| {
+        choice(says, hint, move || updates.on_quit.get() == on_quit)
+            .on_press(move || updates.choose_on_quit(on_quit))
+    });
+    lined(ui::label_column_row("Install")).children(choices)
+}
+
+/// A cell of a row of choices, what it does in its tooltip.
+fn choice(
+    says: &'static str,
+    hint: &'static str,
+    chosen: impl Fn() -> bool + Copy + 'static,
+) -> View {
+    ui::segment(says, chosen)
+        .flex_1()
+        .border_l_1()
+        .border_color(theme::BORDER)
+        .hover(|style| style.bg(theme::SURFACE))
+        .tooltip(ui::hint(move || hint.to_owned()))
 }
 
 /// A row after the first: with its top line.

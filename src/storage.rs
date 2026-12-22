@@ -36,6 +36,16 @@ pub(crate) struct StoredSettings {
     /// The editor the user named by its command.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub custom_editor: Option<CustomEditor>,
+    /// How many hours pass between two checks for a newer version of the
+    /// app (0: it does not check), and whether one found installs as the app
+    /// quits; none for the defaults (`crate::updates`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub update_every: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub update_on_quit: Option<bool>,
+    /// The version of the app the user does not want to hear of.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub ignored_update: Option<String>,
 }
 
 /// An editor of the user's own: what it is called, and the command that

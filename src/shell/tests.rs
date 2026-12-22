@@ -6,7 +6,7 @@ use std::path::Path;
 
 use nsh_core::prelude::*;
 use nsh_engine::EngineConfig;
-use nsh_testing::{Headless, MemoryStorage};
+use nsh_testing::{Headless, MemoryStorage, StubNetwork, StubResponse};
 
 use crate::git::{
     LineKind, LogFilter, PAGE, Repo, Side, Staged,
@@ -577,6 +577,146 @@ fn settings_switch_the_theme_and_keep_the_choice() {
     app.wait_for("Dark").unwrap();
     let saved = storage.entries().remove(SETTINGS_KEY).unwrap();
     assert!(saved.contains("\"theme\":\"dark\""), "{saved}");
+}
+
+/// A packaged app's assets: the update configuration alone.
+struct Packaged;
+
+impl nsh_engine::Assets for Packaged {
+    fn read(&self, uri: &str) -> Result<Vec<u8>, String> {
+        let config = serde_json::json!({
+            "id": "com.git618.app",
+            "name": "618git",
+            "version": "0.2.2",
+            "github": "re-ton618/618git",
+        });
+        match uri {
+            "asset:/nsh-updater.json" => Ok(config.to_string().into_bytes()),
+            _ => Err(format!("no {uri}")),
+        }
+    }
+}
+
+/// The app as it was packaged, its settings `settings`, whose newest
+/// release is `newest`: none for a machine without a network. It is not
+/// where a package is installed, so it cannot replace itself.
+fn packaged(
+    newest: Option<&str>,
+    settings: &serde_json::Value,
+) -> (
+    Headless,
+    std::sync::Arc<MemoryStorage>,
+    std::sync::Arc<StubNetwork>,
+) {
+    let page = "https://github.com/re-ton618/618git/releases";
+    let route = newest.map(|version| {
+        let manifest = serde_json::json!({
+            "id": "com.git618.app",
+            "version": version,
+            "notes": "618git moves on.\n\n- Updates: **checked** from Settings",
+            "platforms": {
+                nsh_updater::platform(): { "url": format!("{page}/download/new.tar.gz") },
+            },
+        });
+        let mut response = StubResponse::default();
+        response.status = 200;
+        response.body = manifest.to_string().into_bytes();
+        (format!("{page}/latest/download/latest.json"), response)
+    });
+    let network = std::sync::Arc::new(StubNetwork::new(route));
+    let storage = MemoryStorage::new([(SETTINGS_KEY.to_owned(), settings.to_string())]);
+    let mut config = desktop(storage.clone());
+    config.assets = Some(std::sync::Arc::new(Packaged));
+    config.network = Some(network.clone());
+    (Headless::start(config).unwrap(), storage, network)
+}
+
+fn saved(storage: &MemoryStorage) -> serde_json::Value {
+    serde_json::from_str(&storage.entries()[SETTINGS_KEY]).unwrap()
+}
+
+#[test]
+fn a_new_version_is_offered_at_launch_until_it_is_ignored() {
+    let nothing = serde_json::json!({});
+    let (mut app, storage, _) = packaged(Some("9.9.9"), &nothing);
+    app.wait_for("id:update-prompt").unwrap();
+    assert!(app.shows("618git 9.9.9 is available"));
+    assert!(app.shows("You have 0.2.2"));
+    assert!(app.shows("Updates: checked from Settings"));
+
+    // Closed, Settings has it and opens it again.
+    app.press("id:update-later").unwrap();
+    app.wait_for_gone("id:update-prompt", nsh_testing::WAIT)
+        .unwrap();
+    app.press("id:settings-button").unwrap();
+    app.wait_for("9.9.9 is available.").unwrap();
+    app.press("id:update-view").unwrap();
+    app.wait_for("id:update-prompt").unwrap();
+
+    app.press("id:update-ignore").unwrap();
+    app.wait_for_gone("id:update-prompt", nsh_testing::WAIT)
+        .unwrap();
+    assert!(!app.shows("9.9.9 is available."));
+    assert_eq!(saved(&storage)["ignored_update"], "9.9.9");
+
+    // The next launch says nothing of it; the user's own check does.
+    let (mut app, _, network) = packaged(Some("9.9.9"), &saved(&storage));
+    app.wait_for("id:welcome").unwrap();
+    app.press("id:settings-button").unwrap();
+    app.wait_until("the check at launch", nsh_testing::WAIT, |screen| {
+        !network.requests().is_empty() && screen.enabled("id:update-check") == Ok(true)
+    })
+    .unwrap();
+    assert!(!app.shows("618git 9.9.9 is available"));
+    app.press("id:update-check").unwrap();
+    app.wait_for("id:update-prompt").unwrap();
+
+    // An app that cannot replace itself opens the release.
+    app.press("id:update-open").unwrap();
+    app.wait_for_gone("id:update-prompt", nsh_testing::WAIT)
+        .unwrap();
+    let opened = app.screen().opened_urls();
+    assert!(opened[0].ends_with("/download/new.tar.gz"), "{opened:?}");
+}
+
+#[test]
+fn settings_check_for_updates_and_keep_when_and_how() {
+    let off = serde_json::json!({ "update_every": 0 });
+    let (mut app, storage, network) = packaged(Some("0.2.2"), &off);
+    app.wait_for("id:welcome").unwrap();
+    app.press("id:settings-button").unwrap();
+    app.wait_for("id:update-check").unwrap();
+    assert!(network.requests().is_empty(), "checks are off");
+    app.press("id:update-check").unwrap();
+    app.wait_for("618git is up to date.").unwrap();
+    assert!(!app.shows("id:update-prompt"));
+
+    app.press("label:Check for updates every 6 hours").unwrap();
+    app.press("text:When asked").unwrap();
+    assert_eq!(saved(&storage)["update_every"], 6);
+    assert_eq!(saved(&storage)["update_on_quit"], false);
+}
+
+#[test]
+fn a_check_that_fails_says_so_in_settings_only() {
+    let (mut app, _, _) = packaged(None, &serde_json::json!({}));
+    app.wait_for("id:welcome").unwrap();
+    app.press("id:settings-button").unwrap();
+    app.wait_for("text:/^Could not check for updates: /")
+        .unwrap();
+    app.press("id:update-check").unwrap();
+    app.wait_for("text:/^Could not check for updates: /")
+        .unwrap();
+}
+
+#[test]
+fn a_development_build_does_not_update() {
+    let mut app = start(None);
+    app.wait_for("id:welcome").unwrap();
+    app.press("id:settings-button").unwrap();
+    app.wait_for("A development build does not update itself.")
+        .unwrap();
+    assert!(app.shows(&format!("{} (development)", env!("CARGO_PKG_VERSION"))));
 }
 
 /// The lines `side` of `path`'s change adds and takes out, as they are
