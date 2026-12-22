@@ -10,7 +10,7 @@ use crate::{
     git::Branch,
     store::Store,
     theme,
-    ui::{self, Icon, Side, Tone, Voice},
+    ui::{self, Icon, RowScroll, Side, Tone, Voice},
 };
 
 const PANEL_WIDTH: Points = px(340.0);
@@ -34,6 +34,7 @@ pub(super) fn panel(
     // renamed, it is that branch's new name instead.
     let draft = signal(String::new());
     let renaming = signal(None::<String>);
+    // The branches listed, by where they are among the repository's.
     let shown = computed(move || {
         let wanted = match renaming.get() {
             Some(_) => String::new(),
@@ -42,13 +43,14 @@ pub(super) fn panel(
         store.branches.with(|branches| {
             branches
                 .iter()
-                .filter(|branch| wanted.is_empty() || branch.name.to_lowercase().contains(&wanted))
-                .cloned()
-                .collect::<Vec<Branch>>()
+                .enumerate()
+                .filter(|(_, branch)| {
+                    wanted.is_empty() || branch.name.to_lowercase().contains(&wanted)
+                })
+                .map(|(index, _)| index)
+                .collect::<Vec<usize>>()
         })
     });
-    let first =
-        computed(move || shown.with(|shown| shown.first().map(|branch| branch.name.clone())));
     // A name is free to take while no local branch has it.
     let cannot_name = move || {
         let name = draft.get();
@@ -60,26 +62,49 @@ pub(super) fn panel(
                 .with(|branches| branches.iter().any(|b| !b.remote && b.name == name))
     };
 
-    let lines = each(
-        move || shown.get(),
-        // A branch that becomes the current one is another line.
-        |branch: &Branch| (branch.name.clone(), branch.current),
-        {
+    let count = move || shown.with(|shown| shown.len());
+    let rows = element_ref();
+    let list_scroll = RowScroll::new(rows, ui::LINE_HEIGHT, count);
+    let lines = {
+        let on_close = on_close.clone();
+        list(count, move |at| {
+            let branch = computed(move || {
+                let index = shown.with(|shown| shown.get(at.index()).copied())?;
+                store.branches.with(|branches| branches.get(index).cloned())
+            });
+            let rename = move |name: &str| {
+                renaming.set(Some(name.to_owned()));
+                draft.set(name.to_owned());
+            };
             let on_close = on_close.clone();
-            move |branch, _| {
-                let rename = move |name: &str| {
-                    renaming.set(Some(name.to_owned()));
-                    draft.set(name.to_owned());
-                };
-                line(
-                    store,
-                    branch.get_untracked(),
-                    first,
-                    rename,
-                    on_close.clone(),
-                )
-            }
-        },
+            // A line is made for its branch, and made again for another.
+            view().h(ui::LINE_HEIGHT).w_full().child(dynamic(move || {
+                branch
+                    .get()
+                    .map(|branch| line(store, branch, at, rename, on_close.clone()))
+            }))
+        })
+    };
+    let lines = list_scroll
+        .drive(lines)
+        .element_ref(&rows)
+        .estimated_item_size(ui::LINE_HEIGHT)
+        .keys(move || {
+            store.branches.with(|branches| {
+                shown.with(|shown| {
+                    let named = shown.iter().filter_map(|&index| branches.get(index));
+                    named
+                        .map(|branch| ui::row_key(&branch.name))
+                        .collect::<Vec<_>>()
+                })
+            })
+        });
+    let lines = list_scroll.frame(
+        view()
+            .w_full()
+            .h(move || px((count() as f32 * ui::LINE_HEIGHT.0).min(LIST_MAX_HEIGHT.0))),
+        lines,
+        "Scroll the branches",
     );
     let nothing = dynamic(move || {
         shown.with(|shown| shown.is_empty()).then(|| {
@@ -177,11 +202,7 @@ pub(super) fn panel(
         .test_id("branches")
         .flex_col()
         .text_size(LINE_TEXT_SIZE)
-        .child(
-            scroll()
-                .max_h(LIST_MAX_HEIGHT)
-                .child(view().w_full().flex_col().child(lines)),
-        )
+        .child(lines)
         .child(nothing)
         .child(confirm_delete(store))
         .child(entry);
@@ -256,7 +277,7 @@ fn cell(icon: Icon, store: Store) -> View {
 fn line(
     store: Store,
     branch: Branch,
-    first: Memo<Option<String>>,
+    at: Position,
     rename: impl Fn(&str) + Clone + 'static,
     on_close: impl Fn() + Clone + 'static,
 ) -> impl IntoElement {
@@ -283,10 +304,6 @@ fn line(
     let delete = {
         let name = name.clone();
         move || store.delete_branch(&name)
-    };
-    let after_first = {
-        let name = name.clone();
-        move || first.with(|first| first.as_deref() != Some(name.as_str()))
     };
     let note = if current {
         "current".to_owned()
@@ -358,7 +375,7 @@ fn line(
         .flex_none()
         .flex_row()
         .border_color(theme::BORDER)
-        .style_when(after_first, |style| style.border_t_1())
+        .style_when(move || at.index() > 0, |style| style.border_t_1())
         .text_color(if current { theme::ACCENT } else { theme::TEXT })
         .when(current, |line| line.bg(theme::SURFACE))
         .role(AccessibilityRole::Button)
@@ -383,8 +400,8 @@ fn line(
         .children(rename_cell)
         .children(delete_cell);
 
-    // The menu's rows are made when it opens: a repository has as many of
-    // these lines as it has branches, and each would hold its rows closed.
+    // The menu's rows are made when it opens: each line would hold its
+    // rows closed.
     ui::subject_menu(face).child(dynamic(move || {
         let mut rows = vec![ui::menu_row("Switch", switch.clone())];
         if !current {
