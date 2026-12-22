@@ -326,6 +326,12 @@ impl Shown {
             stash: true,
         }
     }
+
+    /// The file at `row` of the list of them (tracked).
+    fn file_at(self, row: usize) -> Option<CommitFile> {
+        self.detail
+            .with(|detail| detail.as_ref()?.files.get(row).cloned())
+    }
 }
 
 /// The History tab's content, and the Stashes tab's: the opened commit.
@@ -523,20 +529,16 @@ fn commit_header(detail: &Rc<CommitDetail>, narrow: bool, stash: bool) -> View {
 /// beside the diff, or `narrow`, a few lines with their bottom edge above
 /// it. The one whose diff shows is on the surface in the accent.
 fn commit_files(store: Store, shown: Shown, narrow: bool) -> impl IntoElement {
-    let files = computed(move || {
+    let count = move || {
         shown
             .detail
-            .with(|detail| detail.as_ref().map(|detail| detail.files.clone()))
-            .unwrap_or_default()
-    });
-    let count = move || files.with(|files| files.len());
+            .with(|detail| detail.as_ref().map_or(0, |detail| detail.files.len()))
+    };
     let rows = element_ref();
     let scroll = RowScroll::new(rows, LINE, count);
     let menu = RowMenu::new();
     let list = scroll
-        .drive(list(count, move |at| {
-            commit_file(store, shown, menu, files, at)
-        }))
+        .drive(list(count, move |at| commit_file(store, shown, menu, at)))
         .element_ref(&rows)
         .estimated_item_size(LINE);
     let frame = scroll
@@ -549,8 +551,7 @@ fn commit_files(store: Store, shown: Shown, narrow: bool) -> impl IntoElement {
         frame.w(FILES_WIDTH).h_full().border_r_1()
     };
     menu.around(frame, scroll, move |row| {
-        let path = files.with_untracked(|files| files.get(row).map(|file| file.path.clone()));
-        let Some(path) = path else {
+        let Some(CommitFile { path, .. }) = untracked(|| shown.file_at(row)) else {
             return Vec::new();
         };
         let (copied, traced) = (path.clone(), path.clone());
@@ -565,14 +566,8 @@ fn commit_files(store: Store, shown: Shown, narrow: bool) -> impl IntoElement {
 }
 
 /// A cell of the commit's files: it shows whichever file it is given.
-fn commit_file(
-    store: Store,
-    shown: Shown,
-    menu: RowMenu,
-    files: Memo<Vec<CommitFile>>,
-    at: Position,
-) -> impl IntoElement {
-    let file = computed(move || files.with(|files| files.get(at.index()).cloned()));
+fn commit_file(store: Store, shown: Shown, menu: RowMenu, at: Position) -> impl IntoElement {
+    let file = computed(move || shown.file_at(at.index()));
     let path = move || {
         file.with(|file| {
             file.as_ref()
