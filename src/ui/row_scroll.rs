@@ -36,9 +36,14 @@ use nsh_core::{
 
 use crate::theme;
 
-/// A wheel line in points, as the platform scrolls one (a notch is the
-/// system's lines per notch, three by default).
-const WHEEL_LINE: f32 = 16.0;
+/// A wheel line in points, as the platform scrolls one. A notch is the
+/// system's lines per notch, three by default; GTK counts the whole notch
+/// as one.
+const WHEEL_LINE: f32 = if cfg!(target_os = "linux") {
+    48.0
+} else {
+    16.0
+};
 /// The share of the viewport a page scrolls (the rest stays in view), as
 /// the platform's page keys do.
 const PAGE: f32 = 0.875;
