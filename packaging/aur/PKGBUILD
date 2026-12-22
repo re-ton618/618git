@@ -1,0 +1,29 @@
+# 618git from its GitHub Release's Linux archive (AUR: 618git-bin).
+# Raise pkgver with each release, then `updpkgsums` and `makepkg -si`.
+# Installed under /opt, the app cannot update itself: pacman updates it.
+pkgname=618git-bin
+pkgver=0.2.1
+pkgrel=1
+pkgdesc="A native Git client that runs the Git you already have"
+arch=('x86_64')
+url="https://github.com/re-ton618/618git"
+license=('GPL-3.0-only')
+depends=('gtk4' 'glib2' 'hicolor-icon-theme')
+provides=('618git')
+conflicts=('618git')
+options=('!strip' '!debug')
+source=("$pkgname-$pkgver.tar.gz::$url/releases/download/v$pkgver/618git-$pkgver-linux-x86_64.tar.gz")
+sha256sums=('SKIP')
+
+package() {
+  local id=com.git618.app
+  install -d "$pkgdir/opt" "$pkgdir/usr/bin"
+  cp -a 618git "$pkgdir/opt/618git"
+  ln -s /opt/618git/618git "$pkgdir/usr/bin/618git"
+  install -Dm644 "618git/$id.png" "$pkgdir/usr/share/icons/hicolor/256x256/apps/$id.png"
+  install -Dm644 "618git/$id.metainfo.xml" "$pkgdir/usr/share/metainfo/$id.metainfo.xml"
+  sed -e 's|^Name=.*|Name=618git|' \
+      -e '/^Name=/a GenericName=Git Client\nComment=The working tree, its diff, the history and the branches of a Git repository' \
+      "618git/$id.desktop" > "$srcdir/$id.desktop"
+  install -Dm644 "$srcdir/$id.desktop" "$pkgdir/usr/share/applications/$id.desktop"
+}

@@ -9,5 +9,23 @@
   "appearance": "dark",
   "window": {
     "restoreBounds": true
+  },
+  "store": {
+    "locales": {
+      "en-US": {
+        "name": "618git",
+        "subtitle": "A native Git client that runs the Git you already have",
+        "shortDescription": "A native Git client that runs the Git you already have.",
+        "description": "618git shows the changes, diffs, history, branches and stashes of a Git repository in one window. It runs the Git installed on your machine, so your config, hooks, credential helper, signing and LFS all apply.",
+        "keywords": "git,git-client,git-gui,version-control,commit,diff,branch,linux,windows",
+        "supportUrl": "https://github.com/re-ton618/618git/issues",
+        "marketingUrl": "https://the618.app/618git"
+      }
+    },
+    "linux": {
+      "license": "GPL-3.0-only",
+      "developer": "re-ton618",
+      "categories": ["Development"]
+    }
   }
 }
