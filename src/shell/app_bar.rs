@@ -1,6 +1,5 @@
-//! The app bar: the window's title bar on Windows and macOS, and the one
-//! row that says which repository and branch are open and how they stand
-//! against the remote.
+//! The app bar: the window's title bar, and the one row that says which
+//! repository and branch are open and how they stand against the remote.
 //!
 //! From the left: the room macOS draws its traffic lights in, the wordmark, the repository (its menu lists the ones
 //! opened before), the branch (its panel lists the others), the sync cell
@@ -43,7 +42,10 @@ const ICON_CELL_COMPACT: f32 = 36.0;
 /// The wordmark's inset and its text, and their compact sizes.
 const WORDMARK_PADDING: f32 = 16.0;
 const WORDMARK_PADDING_COMPACT: f32 = 12.0;
-const WORDMARK_TEXT_SIZE: f32 = 14.0;
+// Not 14: at one pixel per point, hinting makes IBM Plex Mono's capitals and
+// digits a pixel taller there than the box Linux draws them in, which cuts
+// their top row off.
+const WORDMARK_TEXT_SIZE: f32 = 13.0;
 const WORDMARK_TEXT_SIZE_COMPACT: f32 = 12.0;
 /// A fitted label cell: its inset, its text, and the room between its
 /// icon, its name and its glyph.
@@ -58,10 +60,8 @@ const NAME_MAX_WIDTH_COMPACT: Points = px(110.0);
 /// Who draws the window's title bar and its buttons.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Chrome {
-    /// The system, above the app (Linux).
-    System,
-    /// The app: the bar is the title bar, the window has no frame, and the
-    /// bar draws minimize, maximize and close (Windows).
+    /// The app: the window has no frame, and the bar draws its buttons
+    /// (Windows, Linux).
     Drawn,
     /// The bar is the title bar, drawn around the system's traffic lights
     /// in a window that keeps its frame (macOS: a borderless window can be
@@ -72,15 +72,9 @@ pub(super) enum Chrome {
 impl Chrome {
     pub(super) fn of(os: Os) -> Self {
         match os {
-            Os::Windows => Self::Drawn,
             Os::MacOs => Self::TrafficLights,
-            _ => Self::System,
+            _ => Self::Drawn,
         }
-    }
-
-    /// The bar is what there is to take the window by.
-    fn drags(self) -> bool {
-        self != Self::System
     }
 }
 
@@ -101,7 +95,6 @@ pub(super) fn traffic_lights_title_bar() -> TitleBarOptions {
 
 /// The app bar, as `chrome` has it.
 pub(super) fn bar(store: Store, chrome: Chrome) -> impl IntoElement {
-    let drags = chrome.drags();
     let compact = computed(|| window().width.0 <= COMPACT_AT);
     let has_repo = computed(move || store.repo.with(|repo| repo.is_some()));
     let settings_open = store.settings_open;
@@ -137,7 +130,7 @@ pub(super) fn bar(store: Store, chrome: Chrome) -> impl IntoElement {
                 WORDMARK_TEXT_SIZE
             }))
             .font_weight(FontWeight::BOLD)
-            .window_drag(drags)
+            .window_drag(true)
             .child(text("618GIT"))
     });
 
@@ -221,10 +214,10 @@ pub(super) fn bar(store: Store, chrome: Chrome) -> impl IntoElement {
                 .h_full()
                 .border_l_1()
                 .border_color(theme::BORDER)
-                .window_drag(drags),
+                .window_drag(true),
         )
         .child(settings)
-        .child(window_buttons(chrome == Chrome::Drawn, compact))
+        .children((chrome == Chrome::Drawn).then(|| window_buttons(compact)))
         // Outside the bar's `dynamic`s, so a panel survives the bar going
         // compact under it.
         .child(dynamic(move || {
@@ -531,10 +524,11 @@ fn traffic_lights_room(chrome: Chrome) -> Option<View> {
 }
 
 /// The window's buttons, where the app draws them: amber, green and red
-/// under the pointer. None has a press handler: the platform hit-tests each
-/// as the system's own button (snap layouts open over maximize) and carries
-/// its press out.
-fn window_buttons(own_chrome: bool, compact: Memo<bool>) -> impl IntoElement {
+/// under the pointer; only Close under a tiling window manager, which
+/// minimizes no window and lays it out itself. None has a press handler:
+/// the platform hit-tests each as the system's own button (snap layouts
+/// open over maximize) and carries its press out.
+fn window_buttons(compact: Memo<bool>) -> impl IntoElement {
     let main_window = current_window();
     // The window's state changes with every move and resize; the buttons
     // are only drawn again when its mode does.
@@ -543,27 +537,25 @@ fn window_buttons(own_chrome: bool, compact: Memo<bool>) -> impl IntoElement {
             .state()
             .is_some_and(|state| state.mode == WindowMode::Maximized)
     });
+    let tiling = tiling_window_manager();
     dynamic(move || {
-        own_chrome.then(|| {
-            let width = px(icon_cell_width(compact.get()));
+        let width = px(icon_cell_width(compact.get()));
+        let button = |control: WindowControl, label: &'static str, icon: Icon, hovered: Role| {
+            ui::icon_cell(icon, width)
+                .border_l_1()
+                .border_color(theme::BORDER)
+                .label(label)
+                .window_control(control)
+                .hover(move |style| style.bg(theme::BACKGROUND).text_color(hovered))
+        };
+        let mut buttons = view().h_full().flex_none().flex_row();
+        if !tiling {
             let (zoom_label, zoom_icon) = if maximized.get() {
                 ("Restore window", Icon::Restore)
             } else {
                 ("Maximize window", Icon::Maximize)
             };
-            let button =
-                |control: WindowControl, label: &'static str, icon: Icon, hovered: Role| {
-                    ui::icon_cell(icon, width)
-                        .border_l_1()
-                        .border_color(theme::BORDER)
-                        .label(label)
-                        .window_control(control)
-                        .hover(move |style| style.bg(theme::BACKGROUND).text_color(hovered))
-                };
-            view()
-                .h_full()
-                .flex_none()
-                .flex_row()
+            buttons = buttons
                 .child(button(
                     WindowControl::Minimize,
                     "Minimize window",
@@ -575,13 +567,45 @@ fn window_buttons(own_chrome: bool, compact: Memo<bool>) -> impl IntoElement {
                     zoom_label,
                     zoom_icon,
                     theme::SUCCESS,
-                ))
-                .child(button(
-                    WindowControl::Close,
-                    "Close window",
-                    Icon::Close,
-                    theme::DANGER,
-                ))
-        })
+                ));
+        }
+        buttons.child(button(
+            WindowControl::Close,
+            "Close window",
+            Icon::Close,
+            theme::DANGER,
+        ))
     })
+}
+
+/// Whether the session's window manager tiles: named by
+/// `XDG_CURRENT_DESKTOP` (a `:`-separated list), or its IPC socket set.
+#[cfg(target_os = "linux")]
+fn tiling_window_manager() -> bool {
+    const DESKTOPS: [&str; 12] = [
+        "Hyprland",
+        "sway",
+        "i3",
+        "niri",
+        "river",
+        "qtile",
+        "bspwm",
+        "dwm",
+        "awesome",
+        "xmonad",
+        "herbstluftwm",
+        "leftwm",
+    ];
+    const SOCKETS: [&str; 3] = ["HYPRLAND_INSTANCE_SIGNATURE", "SWAYSOCK", "NIRI_SOCKET"];
+    let named = std::env::var("XDG_CURRENT_DESKTOP").is_ok_and(|desktops| {
+        desktops
+            .split(':')
+            .any(|d| DESKTOPS.iter().any(|t| d.eq_ignore_ascii_case(t)))
+    });
+    named || SOCKETS.iter().any(|v| std::env::var_os(v).is_some())
+}
+
+#[cfg(not(target_os = "linux"))]
+fn tiling_window_manager() -> bool {
+    false
 }

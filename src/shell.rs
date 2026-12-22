@@ -36,7 +36,7 @@ mod window_frame;
 
 use app_bar::Chrome;
 use nsh_core::{
-    desktop::{TitleBarOptions, WindowAttributes, WindowFrameStyle},
+    desktop::{WindowAttributes, WindowFrameStyle},
     element::desktop::current_window,
     prelude::*,
 };
@@ -61,11 +61,10 @@ pub(crate) fn shell() -> impl IntoElement {
     // theme. Every view is handed it.
     let store = Store::new();
 
-    // On Windows the app bar is the title bar: the window drops the
-    // system's frame and the bar draws minimize, maximize and close. On
-    // macOS it is too, drawn around the system's traffic lights over a
-    // hidden title bar; the system resizes the window. Linux keeps the
-    // system's title bar.
+    // The app bar is the title bar. On Windows and Linux the window drops
+    // the system's frame and the bar draws its buttons. On macOS the bar is
+    // drawn around the system's traffic lights over a hidden title bar; the
+    // system resizes the window.
     let chrome = Chrome::of(os());
     let main_window = current_window();
     let mut attributes = WindowAttributes::default();
@@ -74,7 +73,6 @@ pub(crate) fn shell() -> impl IntoElement {
     match chrome {
         Chrome::Drawn => attributes.frame = Some(WindowFrameStyle::None),
         Chrome::TrafficLights => attributes.title_bar = Some(app_bar::traffic_lights_title_bar()),
-        Chrome::System => attributes.title_bar = Some(TitleBarOptions::default()),
     }
     main_window.set(attributes);
 
