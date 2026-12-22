@@ -402,3 +402,16 @@ fn a_branch_publishes_pushes_and_pulls_through_its_remote() {
         "Theirs"
     );
 }
+
+#[test]
+fn an_untracked_file_shows_as_far_as_it_is_read() {
+    let (_dir, repo) = seeded();
+    for (bytes, cut) in [(diff::MOST_BYTES, false), (diff::MOST_BYTES + 1, true)] {
+        write(&repo, "data.txt", &"0".repeat(bytes));
+        let status = repo.status().unwrap();
+        let file = status.file("data.txt").unwrap();
+        let diff = repo.diff_change(file, Side::Unstaged, true).unwrap();
+        assert_eq!(diff.lines[1].text.len(), diff::MOST_BYTES);
+        assert_eq!(diff.truncated, cut);
+    }
+}

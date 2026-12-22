@@ -12,7 +12,7 @@
 //! that are not UTF-8 replaced), and, where that is not what Git wrote byte
 //! for byte, as Git wrote it too: that is what a patch is built from.
 
-use std::{collections::BTreeSet, fs, ops::Range, sync::Arc};
+use std::{collections::BTreeSet, fs::File, io::Read, ops::Range, path::Path, sync::Arc};
 
 use super::{ChangeKind, CommitFile, Error, FileStatus, Repo, Result, run, words};
 
@@ -20,7 +20,7 @@ use super::{ChangeKind, CommitFile, Error, FileStatus, Repo, Result, run, words}
 /// says so ([`Diff::truncated`]).
 pub(crate) const MOST_LINES: usize = 20_000;
 /// The most of an untracked file that is read to show it.
-const MOST_BYTES: usize = 2 * 1024 * 1024;
+pub(super) const MOST_BYTES: usize = 2 * 1024 * 1024;
 /// How far into a file a NUL is looked for, as Git does to tell a binary.
 const BINARY_PROBE: usize = 8000;
 /// A tab reaches the next multiple of this many columns.
@@ -713,6 +713,16 @@ pub(super) fn shown(line: &str) -> std::borrow::Cow<'_, str> {
     shown.into()
 }
 
+/// The first `most` bytes of the file at `path`, or all it has: a file
+/// may be larger than the memory there is.
+fn first_bytes(path: &Path, most: usize) -> std::io::Result<Vec<u8>> {
+    let file = File::open(path)?;
+    let size = file.metadata()?.len().min(most as u64);
+    let mut contents = Vec::with_capacity(size as usize);
+    file.take(most as u64).read_to_end(&mut contents)?;
+    Ok(contents)
+}
+
 impl Repo {
     /// One side of how `file` differs: what its working tree has that the
     /// index has not, or what the index has that the last commit has not.
@@ -799,13 +809,13 @@ impl Repo {
     /// it. What cannot be read (a folder that is a repository of its own, a
     /// file gone since the status) shows no lines.
     fn new_file(&self, path: &str) -> Diff {
-        let on_disk = self.absolute(path);
-        let Ok(mut contents) = fs::read(&on_disk) else {
-            return Diff::default();
-        };
-        let cut = contents.len() > MOST_BYTES;
-        contents.truncate(MOST_BYTES);
-        Diff::of_new_file(&contents, cut)
+        match first_bytes(&self.absolute(path), MOST_BYTES + 1) {
+            Ok(contents) => {
+                let shown = &contents[..contents.len().min(MOST_BYTES)];
+                Diff::of_new_file(shown, contents.len() > MOST_BYTES)
+            }
+            Err(_) => Diff::default(),
+        }
     }
 }
 
