@@ -13,13 +13,13 @@ path = "src/main.rs"
 
 [dependencies]
 log = "0.4"
-nsh-core = "=0.10.1"
+nsh-core = "=0.11.0"
 # Only the controls (menus, selects, tooltips): none of the editor, plot,
 # terminal or rich text parts.
-nsh-base = { version = "=0.10.1", default-features = false }
+nsh-base = { version = "=0.11.0", default-features = false }
 # Reads the release's signed manifest, for a check the app tells the outcome
 # of (`src/updates.rs`); nsh's own updater is built on it.
-nsh-updater = "=0.10.1"
+nsh-updater = "=0.11.0"
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
 
@@ -31,17 +31,17 @@ env_logger = "0.11"
 # its own, and no such feature). Nothing else of the platforms' optional
 # parts (WebView, media, shaders) is linked.
 [target.'cfg(target_os = "windows")'.dependencies]
-nsh-platform-windows = { version = "=0.10.1", default-features = false, features = ["svg", "updater", "net"] }
+nsh-platform-windows = { version = "=0.11.0", default-features = false, features = ["svg", "updater", "net"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
-nsh-platform-macos = { version = "=0.10.1", default-features = false, features = ["svg", "updater"] }
+nsh-platform-macos = { version = "=0.11.0", default-features = false, features = ["svg", "updater"] }
 
 [target.'cfg(target_os = "linux")'.dependencies]
-nsh-platform-linux = { version = "=0.10.1", default-features = false, features = ["svg", "updater", "net"] }
+nsh-platform-linux = { version = "=0.11.0", default-features = false, features = ["svg", "updater", "net"] }
 
 [dev-dependencies]
-nsh-engine = { version = "=0.10.1", default-features = false }
-nsh-testing = { version = "=0.10.1", default-features = false }
+nsh-engine = { version = "=0.11.0", default-features = false }
+nsh-testing = { version = "=0.11.0", default-features = false }
 tempfile = "3.20"
 
 [lints.rust]

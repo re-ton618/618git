@@ -6,7 +6,7 @@
 //! is.
 
 use nsh_base::SelectItem;
-use nsh_core::{file_dialog::OpenDialog, prelude::*};
+use nsh_core::prelude::*;
 
 use super::{folder, update_prompt};
 use crate::{
@@ -384,13 +384,11 @@ fn other_rows(apps: Apps, adding: Signal<bool>) -> View {
         adding.set(false);
     };
     let browse = move || {
-        let dialog = OpenDialog::files()
+        let dialog = file_dialog()
             .title("Choose the editor")
             .button_label("Choose");
         spawn(async move {
-            if let Ok(picked) = pick_paths(dialog).await
-                && let Some(path) = picked.into_iter().flatten().next()
-            {
+            if let Ok(Some(path)) = dialog.open_file().await {
                 if name.with_untracked(|name| name.trim().is_empty())
                     && let Some(stem) = path.file_stem()
                 {

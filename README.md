@@ -15,7 +15,7 @@
   <img src="https://img.shields.io/badge/Linux-x86_64-fcc624?style=flat-square&logo=linux&logoColor=black&labelColor=17191c" alt="Linux x86_64" />
   <a href="LICENSE"><img src="https://img.shields.io/badge/License-GPL--3.0-d3eb6f?style=flat-square&labelColor=17191c" alt="License: GPL-3.0" /></a>
   <img src="https://img.shields.io/github/downloads/re-ton618/618git/total?style=flat-square&logo=github&logoColor=white&label=Downloads&labelColor=17191c&color=d3eb6f" alt="Downloads" />
-  <img src="https://img.shields.io/badge/NSH-0.10.1-6366f1?style=flat-square&labelColor=17191c" alt="Native Shell 0.10.1" />
+  <img src="https://img.shields.io/badge/NSH-0.11.0-6366f1?style=flat-square&labelColor=17191c" alt="Native Shell 0.11.0" />
   <a href="https://ko-fi.com/theton618"><img src="https://img.shields.io/badge/Ko--fi-Support%20me-ff5e5b?style=flat-square&logo=kofi&logoColor=white&labelColor=17191c" alt="Ko-fi: support me" /></a>
 </p>
 
@@ -169,7 +169,7 @@ You need:
 - **Git 2.31** or newer on `PATH`
 - **GTK 4**
 - **Rust 1.97** or newer
-- the **`nsh`** command, version 0.10.1 ([nsh.dev](https://nsh.dev))
+- the **`nsh`** command, version 0.11.0 ([nsh.dev](https://nsh.dev))
 
 ```sh
 git clone https://github.com/re-ton618/618git

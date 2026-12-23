@@ -7,7 +7,7 @@
 
 use std::path::{Path, PathBuf};
 
-use nsh_core::{file_dialog::OpenDialog, prelude::*};
+use nsh_core::prelude::*;
 
 use crate::{
     git::{self, name_of},
@@ -268,13 +268,9 @@ fn clone_rows(store: Store) -> View {
         }
     };
     let browse = move || {
-        let dialog = OpenDialog::folders()
-            .title("Clone into")
-            .button_label("Choose");
+        let dialog = file_dialog().title("Clone into").button_label("Choose");
         spawn(async move {
-            if let Ok(picked) = pick_paths(dialog).await
-                && let Some(path) = picked.into_iter().flatten().next()
-            {
+            if let Ok(Some(path)) = dialog.open_folder().await {
                 folder.set(path.display().to_string());
             }
         });

@@ -17,7 +17,7 @@ use std::{
     time::Duration,
 };
 
-use nsh_core::{element::Owner, file_dialog::OpenDialog, prelude::*};
+use nsh_core::{element::Owner, prelude::*};
 
 use crate::{
     apps::Apps,
@@ -904,17 +904,12 @@ impl Store {
 
     /// Asks the user for a repository's folder, in the system's dialog.
     pub(crate) fn choose_folder(self) {
-        let dialog = OpenDialog::folders()
-            .title("Open repository")
-            .button_label("Open");
+        let dialog = file_dialog().title("Open repository").button_label("Open");
         self.owner.run(|| {
             spawn(async move {
-                match pick_paths(dialog).await {
-                    Ok(picked) => {
-                        if let Some(path) = picked.into_iter().flatten().next() {
-                            self.open(path);
-                        }
-                    }
+                match dialog.open_folder().await {
+                    Ok(Some(path)) => self.open(path),
+                    Ok(None) => {}
                     Err(error) => {
                         self.not_opened(format!("The folder dialog did not open: {error}."));
                     }
@@ -953,17 +948,14 @@ impl Store {
         let Some(old) = self.missing.get_untracked() else {
             return;
         };
-        let dialog = OpenDialog::folders()
+        let dialog = file_dialog()
             .title(format!("Locate {}", name_of_path(&old)))
             .button_label("Open");
         self.owner.run(|| {
             spawn(async move {
-                match pick_paths(dialog).await {
-                    Ok(picked) => {
-                        if let Some(path) = picked.into_iter().flatten().next() {
-                            self.open_as(path, Some(old));
-                        }
-                    }
+                match dialog.open_folder().await {
+                    Ok(Some(path)) => self.open_as(path, Some(old)),
+                    Ok(None) => {}
                     Err(error) => {
                         self.not_opened(format!("The folder dialog did not open: {error}."));
                     }
